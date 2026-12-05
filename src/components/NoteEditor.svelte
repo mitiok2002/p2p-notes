@@ -95,7 +95,15 @@
 </script>
 
 <div class="safe-top flex h-full min-h-0 flex-col">
-  <div class="toolbar flex items-center gap-0.5 border-b px-2 py-1.5" style="border-color: var(--border)">
+  <!-- keep focus (and the caret) in the editor when a toolbar button is pressed -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="toolbar flex items-center gap-0.5 border-b px-2 py-1.5"
+    style="border-color: var(--border)"
+    onmousedown={(e) => {
+      if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+    }}
+  >
     {#if narrow}
       <button class="tb" onclick={onback} title="Назад"><ChevronLeft size={20} /></button>
     {/if}
