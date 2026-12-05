@@ -1,0 +1,38 @@
+{
+  "name": "notes-p2p",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@lucide/svelte": "^1.88.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tiptap/core": "^3.35.1",
+    "@tiptap/extension-list": "^3.35.1",
+    "@tiptap/extensions": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "loro-crdt": "1.20.0",
+    "loro-prosemirror": "0.4.4",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/qrcode": "^1.5.5",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9.0",
+    "vite": "^8.4.1",
+    "vite-plugin-wasm": "^3.5.0"
+  }
+}
