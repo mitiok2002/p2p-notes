@@ -192,9 +192,31 @@ export function openNote(
 ): NoteSession {
   const doc = new LoroDoc();
   if (snapshot.length) doc.import(snapshot);
-  const unsubscribe = doc.subscribeLocalUpdates((update: Uint8Array) => {
-    api.pushNoteUpdate(noteId, update).catch(onError);
-  });
+  // Local edits go to the core one request at a time. Each request carries everything since the
+  // last version the core accepted, so a failed request is repaired by the next one.
+  let acked = doc.oplogVersion();
+  let sending = false;
+  let dirty = false;
+  const flush = async () => {
+    if (sending) {
+      dirty = true;
+      return;
+    }
+    sending = true;
+    try {
+      do {
+        dirty = false;
+        const vv = doc.oplogVersion();
+        await api.pushNoteUpdate(noteId, doc.export({ mode: "update", from: acked }));
+        acked = vv;
+      } while (dirty);
+    } catch (e) {
+      onError(e);
+    } finally {
+      sending = false;
+    }
+  };
+  const unsubscribe = doc.subscribeLocalUpdates(() => void flush());
 
   const LoroBinding = Extension.create({
     name: "loro",

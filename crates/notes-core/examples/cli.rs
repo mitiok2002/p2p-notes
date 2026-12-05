@@ -95,7 +95,7 @@ async fn run(core: &Core, line: &str) -> Result<String> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = tracing_subscriber::fmt().with_env_filter("notes_core=info").try_init();
+    let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "notes_core=info".into())).try_init();
     let args: Vec<String> = std::env::args().collect();
     let [_, dir, name, port] = &args[..] else { bail!("usage: cli <data-dir> <device-name> <port>") };
     let core = Core::open(&Config { data_dir: dir.into(), device_name: name.clone(), public_network: true })?;

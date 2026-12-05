@@ -107,7 +107,7 @@
 <div class="safe-top flex h-full min-h-0 flex-col">
   <header class="flex items-center gap-2 border-b px-3 py-2.5" style="border-color: var(--border)">
     {#if narrow}
-      <button class="btn" onclick={onback}><ChevronLeft size={20} /></button>
+      <button class="btn" onclick={onback} title="Назад"><ChevronLeft size={20} /></button>
     {/if}
     <h1 class="text-base font-semibold">Устройства</h1>
   </header>

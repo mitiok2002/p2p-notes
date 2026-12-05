@@ -96,6 +96,19 @@ impl std::fmt::Debug for SyncHandle {
     }
 }
 
+/// Resolver for iroh's relay and address-lookup hosts: DNS-over-HTTPS to Cloudflare, Google and
+/// Quad9 only. Some home routers and ISPs answer plain DNS queries for the iroh domains with
+/// errors or NXDOMAIN (seen on the developer's network), and a fast wrong answer beats the right
+/// one. This also avoids reading the system DNS config on Android, which needs a JNI context.
+pub fn dns_resolver() -> iroh::dns::DnsResolver {
+    use iroh::dns::{DnsResolver, NameserverConfig};
+    let servers = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "1.0.0.1", "8.8.4.4", "149.112.112.112"];
+    DnsResolver::builder()
+        .add_nameserver_configs(servers.iter().map(|ip| NameserverConfig::https(ip.parse().unwrap())))
+        .disable_fallback()
+        .build()
+}
+
 pub(crate) async fn start(core: Core, public_network: bool) -> Result<SyncHandle> {
     let memory = MemoryLookup::new();
     let builder = if public_network {
@@ -104,6 +117,7 @@ pub(crate) async fn start(core: Core, public_network: bool) -> Result<SyncHandle
         Endpoint::builder(presets::Minimal).relay_mode(iroh::RelayMode::Disabled)
     };
     let endpoint = builder
+        .dns_resolver(dns_resolver())
         .secret_key(core.secret())
         .address_lookup(memory.clone())
         .bind()

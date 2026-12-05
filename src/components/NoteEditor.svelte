@@ -51,7 +51,7 @@
     try {
       const snap = await api.noteSnapshot(id);
       session = openNote(host, id, snap, onerror);
-      session.editor.on("transaction", () => tick++);
+      session.editor.on("transaction", () => queueMicrotask(() => tick++));
       session.editor.setEditable(!inTrash);
       if (!row?.title && !inTrash) session.editor.commands.focus("end");
     } catch (e) {

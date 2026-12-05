@@ -47,6 +47,17 @@ export type CoreEvent =
 const bytes = (b: ArrayBuffer | number[]) =>
   b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b);
 
+// Android's IPC bridge cannot carry raw binary request bodies; send base64 in JSON there.
+const RAW_IPC = !/android/i.test(navigator.userAgent);
+
+function bytesToB64(data: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < data.length; i += 0x8000) s += String.fromCharCode(...data.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+const binary = (data: Uint8Array) => (RAW_IPC ? data : { b64: bytesToB64(data) });
+
 export const api = {
   info: () => invoke<AppInfo>("app_info"),
   listNotes: (folder: string | null, query: string | null, trash = false) =>
@@ -55,7 +66,7 @@ export const api = {
   createNote: (folder: string) => invoke<string>("create_note", { folder }),
   noteSnapshot: async (id: string) => bytes(await invoke<ArrayBuffer>("note_snapshot", { id })),
   pushNoteUpdate: (id: string, data: Uint8Array) =>
-    invoke("push_note_update", data, { headers: { "x-note-id": id } }),
+    invoke("push_note_update", binary(data), { headers: { "x-note-id": id } }),
   moveNote: (id: string, folder: string) => invoke("move_note", { id, folder }),
   pinNote: (id: string, pinned: boolean) => invoke("pin_note", { id, pinned }),
   deleteNote: (id: string) => invoke("delete_note", { id }),
@@ -70,7 +81,7 @@ export const api = {
   inviteCode: () => invoke<string>("invite_code"),
   join: (code: string) => invoke<string>("join", { code }),
   addAttachment: (data: Uint8Array, name: string, mime: string) =>
-    invoke<AttachmentInfo>("add_attachment", data, {
+    invoke<AttachmentInfo>("add_attachment", binary(data), {
       headers: { "x-name": encodeURIComponent(name), "x-mime": encodeURIComponent(mime) },
     }),
   readAttachment: async (hash: string, key: string) =>

@@ -28,10 +28,15 @@ fn header(req: &Request<'_>, name: &str) -> R<String> {
     Ok(percent_decode(raw))
 }
 
-fn raw_body<'a>(req: &'a Request<'_>) -> R<&'a [u8]> {
+/// Binary payload of a command. Desktop webviews send the bytes raw; Android's IPC bridge only
+/// carries JSON, so there the frontend sends `{ "b64": "..." }` instead.
+fn raw_body<'a>(req: &'a Request<'_>) -> R<std::borrow::Cow<'a, [u8]>> {
     match req.body() {
-        InvokeBody::Raw(b) => Ok(b),
-        _ => Err("expected binary body".into()),
+        InvokeBody::Raw(b) => Ok(std::borrow::Cow::Borrowed(b)),
+        InvokeBody::Json(v) => {
+            let s = v.get("b64").and_then(|x| x.as_str()).ok_or("expected binary body")?;
+            Ok(std::borrow::Cow::Owned(B64.decode(s).map_err(err)?))
+        }
     }
 }
 
@@ -94,7 +99,7 @@ fn note_snapshot(s: State<'_, AppState>, id: String) -> R<Response> {
 #[tauri::command]
 fn push_note_update(s: State<'_, AppState>, request: Request<'_>) -> R<()> {
     let id = header(&request, "x-note-id")?;
-    s.core.push_note_update(&id, raw_body(&request)?).map_err(err)
+    s.core.push_note_update(&id, &raw_body(&request)?).map_err(err)
 }
 
 #[tauri::command]
@@ -176,7 +181,7 @@ struct AttachmentInfo {
 fn add_attachment(s: State<'_, AppState>, request: Request<'_>) -> R<AttachmentInfo> {
     let name = header(&request, "x-name")?;
     let mime = header(&request, "x-mime").unwrap_or_default();
-    let r = s.core.add_attachment(raw_body(&request)?).map_err(err)?;
+    let r = s.core.add_attachment(&raw_body(&request)?).map_err(err)?;
     Ok(AttachmentInfo { hash: r.hash, key: r.key, size: r.size, name, mime })
 }
 
