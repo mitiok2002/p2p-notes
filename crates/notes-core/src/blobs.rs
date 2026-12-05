@@ -122,6 +122,25 @@ impl BlobStore {
         Ok(true)
     }
 
+    /// Hashes of every complete blob on disk.
+    pub fn list(&self) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for sub in fs::read_dir(&self.dir)? {
+            let sub = sub?;
+            if !sub.file_type()?.is_dir() {
+                continue;
+            }
+            for f in fs::read_dir(sub.path())? {
+                let name = f?.file_name().to_string_lossy().to_string();
+                if name.len() == 64 && name.chars().all(|c| c.is_ascii_hexdigit()) {
+                    out.push(name);
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     pub fn remove(&self, hash: &str) -> Result<()> {
         let _ = fs::remove_file(self.path(hash));
         let _ = fs::remove_file(self.part_path(hash));

@@ -10,6 +10,7 @@ async fn device(dir: &std::path::Path, name: &str) -> Core {
         data_dir: dir.join(name),
         device_name: name.to_string(),
         public_network: false,
+        db_key: None,
     })
     .unwrap();
     core.start_sync(false).await.unwrap();
@@ -157,7 +158,7 @@ async fn pair_sync_merge_and_attachments() {
 #[tokio::test]
 async fn data_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = Config { data_dir: dir.path().join("d"), device_name: "X".into(), public_network: false };
+    let cfg = Config { data_dir: dir.path().join("d"), device_name: "X".into(), public_network: false, db_key: None };
     let id = {
         let core = Core::open(&cfg).unwrap();
         let id = core.create_note("").unwrap();

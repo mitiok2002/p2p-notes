@@ -1,7 +1,11 @@
 //! Tauri shell: thin commands over `notes-core`. All logic lives in the core crate.
 
+mod platform;
+
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use notes_core::{Config, Core, Device, Event, Folder, NoteRow};
+use notes_core::{
+    backup::BackupStats, bitwarden::ImportStats, Config, Core, Device, Event, Folder, NoteRow, VaultStatus,
+};
 use serde::Serialize;
 use tauri::{
     ipc::{InvokeBody, Request, Response},
@@ -209,6 +213,267 @@ fn open_attachment(app: tauri::AppHandle, s: State<'_, AppState>, hash: String, 
         .map_err(err)
 }
 
+// ------------------------------------------------------------------------------ vault
+
+/// Runs blocking core work (Argon2id, file I/O, system dialogs) off the async runtime.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
+}
+
+fn opened(app: &tauri::AppHandle) {
+    if let Err(e) = platform::set_secure(app, true) {
+        tracing::warn!("screen protection: {e}");
+    }
+}
+
+#[tauri::command]
+fn vault_status(s: State<'_, AppState>) -> VaultStatus {
+    s.core.vault_status()
+}
+
+#[tauri::command]
+async fn vault_create(app: tauri::AppHandle, s: State<'_, AppState>, password: String) -> R<String> {
+    let core = s.core.clone();
+    let words = blocking(move || core.vault_create(&password).map_err(err)).await?;
+    opened(&app);
+    Ok(words)
+}
+
+#[tauri::command]
+async fn vault_unlock(app: tauri::AppHandle, s: State<'_, AppState>, password: String) -> R<()> {
+    let core = s.core.clone();
+    blocking(move || core.vault_unlock(&password).map_err(err)).await?;
+    opened(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_unlock_recovery(app: tauri::AppHandle, s: State<'_, AppState>, words: String, password: String) -> R<()> {
+    let core = s.core.clone();
+    blocking(move || core.vault_unlock_recovery(&words, &password).map_err(err)).await?;
+    // the stored biometric key still works: VK did not change
+    opened(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_change_password(s: State<'_, AppState>, old: String, new: String) -> R<()> {
+    let core = s.core.clone();
+    blocking(move || core.vault_change_password(&old, &new).map_err(err)).await
+}
+
+#[tauri::command]
+fn vault_lock(s: State<'_, AppState>) {
+    s.core.vault_lock()
+}
+
+#[tauri::command]
+fn vault_touch(s: State<'_, AppState>) {
+    s.core.vault_touch()
+}
+
+#[tauri::command]
+fn vault_set_autolock(s: State<'_, AppState>, secs: u64) -> R<()> {
+    s.core.vault_set_autolock(secs).map_err(err)
+}
+
+#[tauri::command]
+fn vault_list(s: State<'_, AppState>, query: Option<String>, trash: bool) -> R<Vec<NoteRow>> {
+    s.core.vault_list(query.as_deref(), trash).map_err(err)
+}
+
+#[tauri::command]
+fn vault_create_note(s: State<'_, AppState>) -> R<String> {
+    s.core.vault_create_note().map_err(err)
+}
+
+#[tauri::command]
+fn vault_note_snapshot(s: State<'_, AppState>, id: String) -> R<Response> {
+    Ok(Response::new(s.core.vault_note_snapshot(&id).map_err(err)?))
+}
+
+#[tauri::command]
+fn vault_push_update(s: State<'_, AppState>, request: Request<'_>) -> R<()> {
+    let id = header(&request, "x-note-id")?;
+    s.core.vault_push_update(&id, &raw_body(&request)?).map_err(err)
+}
+
+#[tauri::command]
+fn vault_pin(s: State<'_, AppState>, id: String, pinned: bool) -> R<()> {
+    s.core.vault_pin(&id, pinned).map_err(err)
+}
+
+#[tauri::command]
+fn vault_delete(s: State<'_, AppState>, id: String) -> R<()> {
+    s.core.vault_delete(&id).map_err(err)
+}
+
+#[tauri::command]
+fn vault_restore(s: State<'_, AppState>, id: String) -> R<()> {
+    s.core.vault_restore(&id).map_err(err)
+}
+
+#[tauri::command]
+fn vault_purge(s: State<'_, AppState>, id: String) -> R<()> {
+    s.core.vault_purge(&id).map_err(err)
+}
+
+#[tauri::command]
+fn bio_status(app: tauri::AppHandle) -> platform::BioStatus {
+    platform::bio_status(&app)
+}
+
+#[tauri::command]
+async fn bio_enable(app: tauri::AppHandle, s: State<'_, AppState>) -> R<()> {
+    let vk = s.core.vault_key().map_err(err)?;
+    blocking(move || platform::bio_enable(&app, &vk)).await
+}
+
+#[tauri::command]
+async fn bio_unlock(app: tauri::AppHandle, s: State<'_, AppState>) -> R<()> {
+    let core = s.core.clone();
+    let a = app.clone();
+    blocking(move || {
+        let vk = platform::bio_unlock(&a)?;
+        core.vault_unlock_with_key(&vk).map_err(err)
+    })
+    .await?;
+    opened(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn bio_disable(app: tauri::AppHandle) -> R<()> {
+    platform::bio_disable(&app)
+}
+
+#[tauri::command]
+async fn copy_secret(app: tauri::AppHandle, s: State<'_, AppState>, text: String) -> R<()> {
+    s.core.vault_touch();
+    blocking(move || platform::copy_secret(&app, text)).await
+}
+
+// ------------------------------------------------------------------------------ files, backups
+
+#[tauri::command]
+async fn pick_file(app: tauri::AppHandle, kind: String) -> R<Option<platform::PickedFile>> {
+    blocking(move || match kind.as_str() {
+        "backup" => platform::pick_file(&app, "Резервная копия Notes P2P", &[notes_core::backup::EXTENSION], "*/*"),
+        "bitwarden" => platform::pick_file(&app, "Экспорт Bitwarden (.json)", &["json"], "application/json"),
+        _ => Err("unknown file kind".into()),
+    })
+    .await
+}
+
+/// Removes our private copy of a picked file (Android copies picks into the cache).
+fn forget_copy(p: &platform::PickedFile) {
+    if p.path != p.origin {
+        let _ = std::fs::remove_file(&p.path);
+    }
+}
+
+#[tauri::command]
+fn delete_picked(app: tauri::AppHandle, file: platform::PickedFile) -> R<()> {
+    forget_copy(&file);
+    platform::delete_picked(&app, &file.origin)
+}
+
+#[tauri::command]
+async fn import_bitwarden(s: State<'_, AppState>, file: platform::PickedFile) -> R<ImportStats> {
+    let core = s.core.clone();
+    blocking(move || {
+        let r = std::fs::read_to_string(&file.path)
+            .map_err(err)
+            .map(zeroize::Zeroizing::new)
+            .and_then(|json| core.import_bitwarden(&json).map_err(err));
+        forget_copy(&file);
+        r
+    })
+    .await
+}
+
+#[tauri::command]
+async fn restore_backup(s: State<'_, AppState>, file: platform::PickedFile, password: String) -> R<BackupStats> {
+    let core = s.core.clone();
+    blocking(move || {
+        let r = core.restore_backup(std::path::Path::new(&file.path), &password).map_err(err);
+        if r.is_ok() {
+            forget_copy(&file);
+        }
+        r
+    })
+    .await
+}
+
+#[tauri::command]
+async fn backup_now(app: tauri::AppHandle, s: State<'_, AppState>) -> R<Option<String>> {
+    let core = s.core.clone();
+    blocking(move || {
+        let name = format!("Notes P2P {}.{}", notes_core::backup::date_string(notes_core::now_ms()), notes_core::backup::EXTENSION);
+        let dir = app.path().app_cache_dir().map_err(err)?;
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let tmp = dir.join(&name);
+        core.write_backup(&tmp).map_err(err)?;
+        let r = platform::save_file(&app, &tmp, &name);
+        let _ = std::fs::remove_file(&tmp);
+        if matches!(r, Ok(Some(_))) {
+            let _ = core.set_setting("last_backup", &notes_core::now_ms().to_string());
+        }
+        r
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct BackupSettings {
+    dir: Option<String>,
+    last: Option<i64>,
+    auto_supported: bool,
+}
+
+#[tauri::command]
+fn backup_settings(s: State<'_, AppState>) -> BackupSettings {
+    BackupSettings {
+        dir: s.core.setting("backup_dir").filter(|d| !d.is_empty()),
+        last: s.core.setting("last_backup").and_then(|v| v.parse().ok()),
+        auto_supported: cfg!(not(target_os = "android")),
+    }
+}
+
+#[tauri::command]
+async fn set_backup_dir(app: tauri::AppHandle, s: State<'_, AppState>, clear: bool) -> R<Option<String>> {
+    let core = s.core.clone();
+    blocking(move || {
+        let dir = if clear { None } else { platform::pick_folder(&app)? };
+        if clear || dir.is_some() {
+            core.set_setting("backup_dir", dir.as_deref().unwrap_or("")).map_err(err)?;
+        }
+        if dir.is_some() {
+            auto_backup_if_due(&core, true);
+        }
+        Ok(dir)
+    })
+    .await
+}
+
+const AUTO_BACKUP_EVERY_MS: i64 = 7 * 24 * 3600 * 1000;
+
+/// Weekly backup into the chosen folder (desktop). Needs a vault, not an open one.
+fn auto_backup_if_due(core: &Core, force: bool) {
+    let Some(dir) = core.setting("backup_dir").filter(|d| !d.is_empty()) else { return };
+    let last: i64 = core.setting("last_backup").and_then(|v| v.parse().ok()).unwrap_or(0);
+    if !force && notes_core::now_ms() - last < AUTO_BACKUP_EVERY_MS {
+        return;
+    }
+    if !core.vault_status().exists {
+        return;
+    }
+    match core.auto_backup(std::path::Path::new(&dir)) {
+        Ok(p) => tracing::info!("backup written to {}", p.display()),
+        Err(e) => tracing::warn!("automatic backup failed: {e:#}"),
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum UiEvent {
@@ -216,6 +481,9 @@ enum UiEvent {
     NotesChanged,
     DevicesChanged,
     BlobReady { hash: String },
+    VaultNoteUpdated { id: String, data: String },
+    VaultChanged,
+    VaultLocked,
 }
 
 fn default_device_name() -> String {
@@ -248,8 +516,12 @@ pub fn run() {
         )
         .try_init();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_native::init());
+    #[cfg(not(target_os = "android"))]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
+    builder
         .setup(|app| {
             // NOTES_DATA_DIR lets a second copy run on the same machine (sync testing).
             let data_dir = match std::env::var_os("NOTES_DATA_DIR") {
@@ -257,7 +529,8 @@ pub fn run() {
                 None => app.path().app_data_dir()?,
             };
             let device_name = std::env::var("NOTES_DEVICE_NAME").unwrap_or_else(|_| default_device_name());
-            let core = Core::open(&Config { data_dir, device_name, public_network: true })?;
+            let db_key = platform::database_key(app.handle())?;
+            let core = Core::open(&Config { data_dir, device_name, public_network: true, db_key })?;
             let handle = app.handle().clone();
             let mut events = core.subscribe();
             tauri::async_runtime::spawn(async move {
@@ -272,6 +545,14 @@ pub fn run() {
                         Event::NotesChanged => UiEvent::NotesChanged,
                         Event::DevicesChanged => UiEvent::DevicesChanged,
                         Event::BlobReady { hash } => UiEvent::BlobReady { hash },
+                        Event::VaultNoteUpdated { id, data } => {
+                            UiEvent::VaultNoteUpdated { id, data: B64.encode(data) }
+                        }
+                        Event::VaultChanged => UiEvent::VaultChanged,
+                        Event::VaultLocked => {
+                            let _ = platform::set_secure(&handle, false);
+                            UiEvent::VaultLocked
+                        }
                     };
                     let _ = handle.emit("core-event", ui);
                 }
@@ -282,6 +563,15 @@ pub fn run() {
                     tracing::error!("sync failed to start: {e:#}");
                 }
             });
+            #[cfg(not(target_os = "android"))]
+            {
+                let backup_core = core.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    auto_backup_if_due(&backup_core, false);
+                    std::thread::sleep(std::time::Duration::from_secs(3600 - 60));
+                });
+            }
             app.manage(AppState { core });
             Ok(())
         })
@@ -310,6 +600,34 @@ pub fn run() {
             has_attachment,
             want_attachment,
             open_attachment,
+            vault_status,
+            vault_create,
+            vault_unlock,
+            vault_unlock_recovery,
+            vault_change_password,
+            vault_lock,
+            vault_touch,
+            vault_set_autolock,
+            vault_list,
+            vault_create_note,
+            vault_note_snapshot,
+            vault_push_update,
+            vault_pin,
+            vault_delete,
+            vault_restore,
+            vault_purge,
+            bio_status,
+            bio_enable,
+            bio_unlock,
+            bio_disable,
+            copy_secret,
+            pick_file,
+            delete_picked,
+            import_bitwarden,
+            restore_backup,
+            backup_now,
+            backup_settings,
+            set_backup_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

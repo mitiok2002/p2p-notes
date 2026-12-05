@@ -217,3 +217,82 @@ textarea {
 .attachment-btn:hover {
   background: var(--bg-hover);
 }
+
+/* secret fields (vault notes) */
+.secret {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.4rem 0;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-list);
+}
+.secret.editing {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.4rem;
+}
+.note-editor .ProseMirror-selectednode.secret,
+.note-editor .ProseMirror-selectednode .secret {
+  outline: 2px solid var(--color-accent);
+}
+.secret-text {
+  flex: 1;
+  min-width: 0;
+}
+.secret-label {
+  font-size: 0.75rem;
+  color: var(--fg-dim);
+}
+.secret-value {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.08em;
+  overflow-wrap: anywhere;
+}
+.secret-value.revealed {
+  letter-spacing: normal;
+  user-select: text;
+}
+.secret-actions,
+.secret-row {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+.secret-btn {
+  padding: 6px;
+  border-radius: 6px;
+  color: var(--fg-dim);
+}
+.secret-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.secret-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 0.35rem 0.55rem;
+  background: var(--bg);
+  outline: none;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+.secret-label-input {
+  font-family: inherit;
+  font-size: 0.85rem;
+}
+.secret-input:focus {
+  border-color: var(--color-accent);
+}
+.secret-done {
+  align-self: flex-start;
+  border-radius: 7px;
+  padding: 0.3rem 0.8rem;
+  background: var(--color-accent);
+  color: #2b1f00;
+  font-weight: 550;
+  font-size: 0.85rem;
+}

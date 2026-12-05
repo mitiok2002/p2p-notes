@@ -38,11 +38,36 @@ export type AttachmentInfo = {
   mime: string;
 };
 
+export type VaultStatus = { exists: boolean; unlocked: boolean; autolock_secs: number };
+export type BioStatus = { available: boolean; enabled: boolean; kind: "touch_id" | "fingerprint" | "" };
+export type PickedFile = { path: string; name: string; origin: string };
+export type BackupStats = { docs: number; vault_packets: number; blobs: number; bytes: number };
+export type ImportStats = { notes: number; secrets: number; skipped: number };
+export type BackupSettings = { dir: string | null; last: number | null; auto_supported: boolean };
+
 export type CoreEvent =
   | { type: "note_updated"; id: string; data: string }
   | { type: "notes_changed" }
   | { type: "devices_changed" }
-  | { type: "blob_ready"; hash: string };
+  | { type: "blob_ready"; hash: string }
+  | { type: "vault_note_updated"; id: string; data: string }
+  | { type: "vault_changed" }
+  | { type: "vault_locked" };
+
+/**
+ * True while a system screen (file picker, save dialog) is in front: the app is hidden then,
+ * but that must not lock the vault.
+ */
+export let externalUi = false;
+export async function withExternalUi<T>(f: () => Promise<T>): Promise<T> {
+  externalUi = true;
+  try {
+    return await f();
+  } finally {
+    // the webview reports "visible" a moment after the picker closes
+    setTimeout(() => (externalUi = false), 1500);
+  }
+}
 
 const bytes = (b: ArrayBuffer | number[]) =>
   b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b);
@@ -90,6 +115,64 @@ export const api = {
   wantAttachment: (hash: string) => invoke("want_attachment", { hash }),
   openAttachment: (hash: string, key: string, name: string) =>
     invoke("open_attachment", { hash, key, name }),
+
+  vaultStatus: () => invoke<VaultStatus>("vault_status"),
+  vaultCreate: (password: string) => invoke<string>("vault_create", { password }),
+  vaultUnlock: (password: string) => invoke("vault_unlock", { password }),
+  vaultUnlockRecovery: (words: string, password: string) => invoke("vault_unlock_recovery", { words, password }),
+  vaultChangePassword: (old: string, nw: string) => invoke("vault_change_password", { old, new: nw }),
+  vaultLock: () => invoke("vault_lock"),
+  vaultTouch: () => invoke("vault_touch"),
+  vaultSetAutolock: (secs: number) => invoke("vault_set_autolock", { secs }),
+  vaultList: (query: string | null, trash = false) => invoke<NoteRow[]>("vault_list", { query, trash }),
+  vaultCreateNote: () => invoke<string>("vault_create_note"),
+  vaultNoteSnapshot: async (id: string) => bytes(await invoke<ArrayBuffer>("vault_note_snapshot", { id })),
+  vaultPushUpdate: (id: string, data: Uint8Array) =>
+    invoke("vault_push_update", binary(data), { headers: { "x-note-id": id } }),
+  vaultPin: (id: string, pinned: boolean) => invoke("vault_pin", { id, pinned }),
+  vaultDelete: (id: string) => invoke("vault_delete", { id }),
+  vaultRestore: (id: string) => invoke("vault_restore", { id }),
+  vaultPurge: (id: string) => invoke("vault_purge", { id }),
+  bioStatus: () => invoke<BioStatus>("bio_status"),
+  bioEnable: () => invoke("bio_enable"),
+  bioUnlock: () => invoke("bio_unlock"),
+  bioDisable: () => invoke("bio_disable"),
+  copySecret: (text: string) => invoke("copy_secret", { text }),
+  pickFile: (kind: "backup" | "bitwarden") => withExternalUi(() => invoke<PickedFile | null>("pick_file", { kind })),
+  deletePicked: (file: PickedFile) => invoke("delete_picked", { file }),
+  importBitwarden: (file: PickedFile) => invoke<ImportStats>("import_bitwarden", { file }),
+  restoreBackup: (file: PickedFile, password: string) => invoke<BackupStats>("restore_backup", { file, password }),
+  backupNow: () => withExternalUi(() => invoke<string | null>("backup_now")),
+  backupSettings: () => invoke<BackupSettings>("backup_settings"),
+  setBackupDir: (clear: boolean) => invoke<string | null>("set_backup_dir", { clear }),
+};
+
+/** Note operations, for regular notes or for the vault. */
+export type NoteOps = {
+  snapshot: (id: string) => Promise<Uint8Array>;
+  push: (id: string, data: Uint8Array) => Promise<unknown>;
+  pin: (id: string, pinned: boolean) => Promise<unknown>;
+  remove: (id: string) => Promise<unknown>;
+  restore: (id: string) => Promise<unknown>;
+  purge: (id: string) => Promise<unknown>;
+};
+
+export const noteOps: NoteOps = {
+  snapshot: api.noteSnapshot,
+  push: api.pushNoteUpdate,
+  pin: api.pinNote,
+  remove: api.deleteNote,
+  restore: api.restoreNote,
+  purge: api.purgeNote,
+};
+
+export const vaultOps: NoteOps = {
+  snapshot: api.vaultNoteSnapshot,
+  push: api.vaultPushUpdate,
+  pin: api.vaultPin,
+  remove: api.vaultDelete,
+  restore: api.vaultRestore,
+  purge: api.vaultPurge,
 };
 
 export function onCoreEvent(cb: (e: CoreEvent) => void): Promise<UnlistenFn> {
@@ -130,4 +213,22 @@ export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
 
-export type View = { kind: "all" } | { kind: "folder"; id: string } | { kind: "trash" } | { kind: "devices" };
+export type View =
+  | { kind: "all" }
+  | { kind: "folder"; id: string }
+  | { kind: "trash" }
+  | { kind: "devices" }
+  | { kind: "vault" };
+
+/** Rough password strength, 0–4 (length and character variety; no dictionary). */
+export function passwordScore(p: string): number {
+  if (p.length < 8) return 0;
+  let pool = 0;
+  if (/[a-zа-яё]/.test(p)) pool += 26;
+  if (/[A-ZА-ЯЁ]/.test(p)) pool += 26;
+  if (/[0-9]/.test(p)) pool += 10;
+  if (/[^a-zA-Zа-яА-ЯёЁ0-9]/.test(p)) pool += 20;
+  const unique = new Set(p).size;
+  const bits = Math.min(p.length, unique * 2) * Math.log2(Math.max(pool, 2));
+  return bits < 40 ? 1 : bits < 60 ? 2 : bits < 80 ? 3 : 4;
+}

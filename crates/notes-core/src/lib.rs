@@ -1,10 +1,14 @@
 //! Notes P2P core: notes as Loro documents, a SQLite index, encrypted attachments and
 //! direct device-to-device sync over iroh. No platform code lives here.
 
+pub mod backup;
+pub mod bitwarden;
 pub mod blobs;
+pub mod crypto;
 pub mod index;
 pub mod store;
 pub mod sync;
+pub mod vault;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +24,7 @@ use tokio::sync::broadcast;
 
 pub use blobs::{BlobRef, BlobStore};
 pub use store::{AttachmentRow, NoteRow};
+pub use vault::{VaultStatus, VAULT_DOC};
 
 pub const CATALOG: &str = "catalog";
 pub const GROUP: &str = "group";
@@ -50,6 +55,12 @@ pub enum Event {
     DevicesChanged,
     /// An attachment finished downloading.
     BlobReady { hash: String },
+    /// A vault note changed because of a peer; `data` is a decrypted Loro update for the editor.
+    VaultNoteUpdated { id: String, data: Vec<u8> },
+    /// The list of vault notes changed (or the vault was opened).
+    VaultChanged,
+    /// The vault was locked (by the user, a timeout or another trigger).
+    VaultLocked,
 }
 
 /// Who produced an update: the UI / this core, or a connected peer.
@@ -57,6 +68,8 @@ pub enum Event {
 pub enum Origin {
     Local,
     Peer(iroh::EndpointId),
+    /// Restored from a backup: not a fresh edit, but sent to every peer.
+    Import,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +93,9 @@ pub struct Config {
     pub device_name: String,
     /// Use iroh's public discovery and relays. Tests turn this off.
     pub public_network: bool,
+    /// SQLCipher key for the local database (from the Keychain / Keystore). `None` keeps the
+    /// database unencrypted (tests, CLI).
+    pub db_key: Option<[u8; 32]>,
 }
 
 #[derive(Clone)]
@@ -98,13 +114,15 @@ pub(crate) struct Inner {
     last_touch: Mutex<HashMap<String, i64>>,
     wanted_blobs: Mutex<HashSet<String>>,
     sync: OnceLock<sync::SyncHandle>,
+    vault: Mutex<Option<vault::OpenVault>>,
+    vault_timeout: Mutex<std::time::Duration>,
 }
 
 impl Core {
     /// Opens (or creates) the local store. Call [`Core::start_sync`] afterwards to go online.
     pub fn open(cfg: &Config) -> Result<Self> {
         std::fs::create_dir_all(&cfg.data_dir)?;
-        let store = store::Store::open(&cfg.data_dir.join("notes.db"))?;
+        let store = store::Store::open(&cfg.data_dir.join("notes.db"), cfg.db_key.as_ref())?;
         let secret = match store.meta_get("device_secret")? {
             Some(b) if b.len() == 32 => iroh::SecretKey::from_bytes(&b.try_into().unwrap()),
             _ => {
@@ -127,8 +145,11 @@ impl Core {
                 last_touch: Mutex::new(HashMap::new()),
                 wanted_blobs: Mutex::new(HashSet::new()),
                 sync: OnceLock::new(),
+                vault: Mutex::new(None),
+                vault_timeout: Mutex::new(vault::DEFAULT_AUTOLOCK),
             }),
         };
+        core.load_autolock();
         core.ensure_self_device()?;
         core.purge_old_trash()?;
         Ok(core)
@@ -137,6 +158,14 @@ impl Core {
     pub async fn start_sync(&self, public_network: bool) -> Result<()> {
         let handle = sync::start(self.clone(), public_network).await?;
         let _ = self.inner.sync.set(handle);
+        let weak = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let Some(inner) = weak.upgrade() else { break };
+                Core { inner }.vault_autolock_check();
+            }
+        });
         Ok(())
     }
 
@@ -185,7 +214,7 @@ impl Core {
         &self.inner.data_dir
     }
 
-    fn emit(&self, e: Event) {
+    pub(crate) fn emit(&self, e: Event) {
         let _ = self.inner.events.send(e);
     }
 
@@ -211,12 +240,17 @@ impl Core {
     }
 
     pub(crate) fn local_versions(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        self.inner.store.lock().unwrap().doc_versions()
+        let mut v = self.inner.store.lock().unwrap().doc_versions()?;
+        v.extend(self.vault_versions()?);
+        Ok(v)
     }
 
     /// Imports an update from the UI or from a peer. Returns true when it brought anything new.
     pub fn apply_update(&self, doc_id: &str, bytes: &[u8], origin: Origin) -> Result<bool> {
         validate_doc_id(doc_id)?;
+        if vault::is_vault_doc(doc_id) {
+            return self.vault_receive(doc_id, bytes, origin);
+        }
         let doc = self.doc(doc_id)?;
         let before = doc.oplog_vv();
         let status = doc.import(bytes).with_context(|| format!("import into {doc_id}"))?;
@@ -233,7 +267,7 @@ impl Core {
     }
 
     /// Runs a local edit on a document and records it.
-    fn edit<T>(&self, doc_id: &str, f: impl FnOnce(&LoroDoc) -> Result<T>) -> Result<T> {
+    pub(crate) fn edit<T>(&self, doc_id: &str, f: impl FnOnce(&LoroDoc) -> Result<T>) -> Result<T> {
         let doc = self.doc(doc_id)?;
         let before = doc.oplog_vv();
         let out = f(&doc)?;
@@ -261,6 +295,8 @@ impl Core {
         if doc_id == CATALOG {
             self.reindex_catalog()?;
             self.emit(Event::NotesChanged);
+        } else if doc_id == VAULT_DOC {
+            self.vault_meta_changed()?;
         } else if doc_id == GROUP {
             self.emit(Event::DevicesChanged);
             if let Some(s) = self.inner.sync.get() {
@@ -281,6 +317,7 @@ impl Core {
                     id: note_id.to_string(),
                     data: bytes.to_vec(),
                 }),
+                Origin::Import => {}
             }
             self.emit(Event::NotesChanged);
             if !c.attachments.is_empty() {
@@ -290,7 +327,7 @@ impl Core {
         if let Some(s) = self.inner.sync.get() {
             let except = match origin {
                 Origin::Peer(p) => Some(p),
-                Origin::Local => None,
+                Origin::Local | Origin::Import => None,
             };
             s.broadcast(doc_id, bytes, except);
         }
@@ -684,6 +721,7 @@ impl Core {
             .attachments_all()
             .unwrap_or_default()
             .into_iter()
+            .chain(self.vault_attachments())
             .filter(|a| !self.inner.blobs.has(&a.hash))
             .filter(|a| a.size <= AUTO_FETCH_MAX || wanted.contains(&a.hash))
             .map(|a| a.hash)
@@ -698,7 +736,7 @@ impl Core {
         self.emit(Event::BlobReady { hash: hash.to_string() });
     }
 
-    fn request_missing_blobs(&self) {
+    pub(crate) fn request_missing_blobs(&self) {
         if let Some(s) = self.inner.sync.get() {
             s.fetch_blobs();
         }
@@ -712,8 +750,10 @@ impl Core {
 fn validate_doc_id(id: &str) -> Result<()> {
     let ok = id == CATALOG
         || id == GROUP
+        || id == VAULT_DOC
         || id
             .strip_prefix(NOTE_PREFIX)
+            .or_else(|| id.strip_prefix(vault::VNOTE_PREFIX))
             .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok());
     if ok {
         Ok(())

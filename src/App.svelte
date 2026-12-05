@@ -1,11 +1,23 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api, onCoreEvent, errorText, type AppInfo, type Folder, type NoteRow, type View } from "./lib/api";
+  import {
+    api,
+    onCoreEvent,
+    errorText,
+    externalUi,
+    type AppInfo,
+    type Folder,
+    type NoteRow,
+    type VaultStatus,
+    type View,
+  } from "./lib/api";
   import { notifyBlobReady } from "./lib/editor";
   import Sidebar from "./components/Sidebar.svelte";
   import NoteList from "./components/NoteList.svelte";
   import NoteEditor from "./components/NoteEditor.svelte";
   import Devices from "./components/Devices.svelte";
+  import VaultGate from "./components/VaultGate.svelte";
+  import VaultSettings from "./components/VaultSettings.svelte";
 
   let info = $state<AppInfo | null>(null);
   let folders = $state<Folder[]>([]);
@@ -24,6 +36,16 @@
   let remoteCounter = 0;
   let devicesTick = $state(0);
 
+  // vault
+  let vault = $state<VaultStatus | null>(null);
+  let vaultTrash = $state(false);
+  let vaultSettings = $state(false);
+  let gateHold = $state(false);
+  const inVault = $derived(view.kind === "vault");
+  const gateShown = $derived(inVault && (!vault?.unlocked || gateHold));
+  let toastText = $state<string | null>(null);
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
   const showError = (e: unknown) => {
     error = errorText(e);
     setTimeout(() => (error = null), 6000);
@@ -32,7 +54,9 @@
   async function refreshNotes() {
     try {
       const folder = view.kind === "folder" ? view.id : null;
-      notes = view.kind === "devices" ? [] : await api.listNotes(folder, query.trim() || null, view.kind === "trash");
+      const q = query.trim() || null;
+      if (view.kind === "vault") notes = vault?.unlocked ? await api.vaultList(q, vaultTrash) : [];
+      else notes = view.kind === "devices" ? [] : await api.listNotes(folder, q, view.kind === "trash");
     } catch (e) {
       showError(e);
     }
@@ -58,8 +82,39 @@
     // re-query when the view or search changes
     view;
     query;
+    vaultTrash;
+    vault?.unlocked;
     refreshNotes();
   });
+
+  async function refreshVault() {
+    try {
+      vault = await api.vaultStatus();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  function vaultLocked() {
+    if (view.kind === "vault") {
+      selected = null;
+      vaultSettings = false;
+      if (narrow) pane = "editor";
+    }
+    refreshVault();
+  }
+
+  // the vault closes when the app goes to the background (but not for our own file pickers)
+  function onVisibility() {
+    if (document.hidden && vault?.unlocked && !externalUi && !gateHold) api.vaultLock();
+  }
+  let lastTouch = 0;
+  function onActivity() {
+    if (view.kind === "vault" && vault?.unlocked && Date.now() - lastTouch > 20_000) {
+      lastTouch = Date.now();
+      api.vaultTouch();
+    }
+  }
 
   onMount(() => {
     const onResize = () => (width = window.innerWidth);
@@ -70,7 +125,15 @@
       leaveEditorPane();
     };
     window.addEventListener("popstate", onPop);
+    document.addEventListener("visibilitychange", onVisibility);
+    const onToast = (e: Event) => {
+      toastText = (e as CustomEvent<string>).detail;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => (toastText = null), 3500);
+    };
+    window.addEventListener("notes-toast", onToast);
     api.info().then((i) => (info = i), showError);
+    refreshVault();
     refreshFolders();
     const un = onCoreEvent((e) => {
       switch (e.type) {
@@ -87,19 +150,35 @@
         case "blob_ready":
           notifyBlobReady(e.hash);
           break;
+        case "vault_note_updated":
+          if (e.id === selected && view.kind === "vault") remote = { id: e.id, data: e.data, n: ++remoteCounter };
+          break;
+        case "vault_changed":
+          refreshVault();
+          if (view.kind === "vault") scheduleRefresh();
+          break;
+        case "vault_locked":
+          vaultLocked();
+          break;
       }
     });
     return () => {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("popstate", onPop);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("notes-toast", onToast);
       un.then((f) => f());
     };
   });
 
   function selectView(v: View) {
+    const prev = selected;
+    if (prev && view.kind !== v.kind) leaveNote(prev, view.kind === "vault");
     view = v;
     query = "";
-    if (v.kind === "devices") {
+    vaultTrash = false;
+    vaultSettings = false;
+    if (v.kind === "devices" || (v.kind === "vault" && !vault?.unlocked)) {
       selected = null;
       pane = "editor";
       pushBack();
@@ -128,12 +207,23 @@
     else leaveEditorPane();
   }
   function leaveEditorPane() {
-    if (view.kind === "devices") pane = "sidebar";
-    else closeEditor();
+    if (view.kind === "devices" || gateShown) pane = "sidebar";
+    else if (vaultSettings) {
+      vaultSettings = false;
+      pane = "list";
+    } else closeEditor();
   }
 
   async function newNote() {
     try {
+      if (view.kind === "vault") {
+        vaultTrash = false;
+        vaultSettings = false;
+        const id = await api.vaultCreateNote();
+        await refreshNotes();
+        select(id);
+        return;
+      }
       const folder = view.kind === "folder" ? view.id : "";
       if (view.kind === "trash" || view.kind === "devices") view = { kind: "all" };
       const id = await api.createNote(folder);
@@ -145,14 +235,15 @@
   }
 
   /** Leaving a note that is still empty throws it away instead of cluttering the list. */
-  async function leaveNote(id: string) {
+  async function leaveNote(id: string, isVault = view.kind === "vault") {
     // let in-flight edits reach the core before judging the note empty
     await new Promise((r) => setTimeout(r, 400));
     if (selected === id) return;
-    const row = (await api.listNotes(null, null, false).catch(() => [])).find((n) => n.id === id);
+    const rows = isVault ? api.vaultList(null, false) : api.listNotes(null, null, false);
+    const row = (await rows.catch(() => [] as NoteRow[])).find((n) => n.id === id);
     if (row && !row.title && !row.snippet && !row.has_attachments && row.deleted_at == null) {
       try {
-        await api.purgeNote(id);
+        await (isVault ? api.vaultPurge(id) : api.purgeNote(id));
         refreshNotes();
       } catch {}
     }
@@ -168,7 +259,17 @@
   function select(id: string) {
     const prev = selected;
     if (prev && prev !== id) leaveNote(prev);
+    vaultSettings = false;
     openNote(id);
+  }
+
+  function openVaultSettings() {
+    const prev = selected;
+    selected = null;
+    if (prev) leaveNote(prev);
+    vaultSettings = true;
+    pane = "editor";
+    pushBack();
   }
 
   const selectedRow = $derived(notes.find((n) => n.id === selected) ?? null);
@@ -179,6 +280,10 @@
         ? "Корзина"
         : view.kind === "devices"
           ? "Устройства"
+          : view.kind === "vault"
+            ? vaultTrash
+              ? "Корзина сейфа"
+              : "Сейф"
           : (folders.find((f) => view.kind === "folder" && f.id === view.id)?.name ?? "Папка"),
   );
 </script>
@@ -189,6 +294,7 @@
       {folders}
       {view}
       {narrow}
+      vaultOpen={vault?.unlocked ?? false}
       onselect={selectView}
       onerror={showError}
       onchanged={() => {
@@ -198,12 +304,22 @@
     />
   {/if}
 
-  {#if view.kind !== "devices" && (!narrow || pane === "list")}
+  {#if view.kind !== "devices" && !gateShown && (!narrow || pane === "list")}
     <NoteList
       {notes}
       {title}
       {narrow}
-      trash={view.kind === "trash"}
+      trash={view.kind === "trash" || (inVault && vaultTrash)}
+      vault={inVault
+        ? {
+            onlock: () => api.vaultLock(),
+            onsettings: openVaultSettings,
+            ontrash: () => {
+              vaultTrash = !vaultTrash;
+              selected = null;
+            },
+          }
+        : undefined}
       bind:query
       {selected}
       onopen={select}
@@ -216,6 +332,25 @@
     <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
       {#if view.kind === "devices"}
         <Devices {info} {narrow} tick={devicesTick} onback={back} onerror={showError} />
+      {:else if gateShown && vault}
+        <VaultGate
+          status={vault}
+          {narrow}
+          onback={back}
+          hold={(on) => (gateHold = on)}
+          onopened={async () => {
+            await refreshVault();
+            if (narrow) {
+              if (backEntry) {
+                backEntry = false;
+                history.back();
+              }
+              pane = "list";
+            }
+          }}
+        />
+      {:else if inVault && vaultSettings && vault}
+        <VaultSettings status={vault} {narrow} onback={back} onchanged={() => (refreshVault(), refreshNotes())} />
       {:else if selected}
         {#key selected}
           <NoteEditor
@@ -224,6 +359,7 @@
             {folders}
             {narrow}
             {remote}
+            vault={inVault}
             onback={back}
             onerror={showError}
             onremoved={() => {
@@ -245,6 +381,18 @@
     </main>
   {/if}
 </div>
+
+{#if toastText}
+  <div
+    class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg px-4 py-2 text-sm text-white shadow-lg"
+    style="background: #333"
+    role="status"
+  >
+    {toastText}
+  </div>
+{/if}
+
+<svelte:window onkeydown={onActivity} onpointerdown={onActivity} />
 
 {#if error}
   <div

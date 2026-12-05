@@ -70,11 +70,29 @@ CREATE TABLE IF NOT EXISTS note_attachments (
     PRIMARY KEY (note_id, hash)
 );
 CREATE INDEX IF NOT EXISTS note_attachments_hash ON note_attachments(hash);
+CREATE TABLE IF NOT EXISTS vault_packets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL,
+    data BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS vault_packets_doc ON vault_packets(doc_id);
 "#;
 
 impl Store {
-    pub fn open(path: &Path) -> Result<Self> {
+    /// Opens the database. With a key it is a SQLCipher database; an existing unencrypted
+    /// database at `path` is encrypted in place first.
+    pub fn open(path: &Path, key: Option<&[u8; 32]>) -> Result<Self> {
+        if let Some(key) = key {
+            if path.exists() && is_plaintext(path) {
+                encrypt_existing(path, key).context("encrypt existing database")?;
+            }
+        }
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        if let Some(key) = key {
+            apply_key(&conn, key)?;
+        }
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+            .context("the database key does not match")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
@@ -85,6 +103,61 @@ impl Store {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self { conn })
+    }
+
+    // ---- vault packets (ciphertext only) ----
+
+    pub fn vpacket_doc_ids(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT doc_id FROM vault_packets")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn vpackets(&self, doc_id: &str) -> Result<Vec<(i64, Vec<u8>)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, data FROM vault_packets WHERE doc_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([doc_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn vpackets_all(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare("SELECT doc_id, data FROM vault_packets ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn vpacket_add(&self, doc_id: &str, data: &[u8]) -> Result<()> {
+        self.conn
+            .execute("INSERT INTO vault_packets(doc_id, data) VALUES (?1, ?2)", params![doc_id, data])?;
+        Ok(())
+    }
+
+    /// Replaces some packets of a document with one (compaction), atomically.
+    pub fn vpackets_replace(&self, doc_id: &str, remove: &[i64], add: &[u8]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in remove {
+            tx.execute("DELETE FROM vault_packets WHERE id = ?1", [id])?;
+        }
+        tx.execute("INSERT INTO vault_packets(doc_id, data) VALUES (?1, ?2)", params![doc_id, add])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn vpackets_delete_doc(&self, doc_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM vault_packets WHERE doc_id = ?1", [doc_id])?;
+        Ok(())
+    }
+
+    /// Every document with its full history, for backups: (doc_id, snapshot, updates).
+    pub fn docs_all(&self) -> Result<Vec<(String, Option<Vec<u8>>, Vec<Vec<u8>>)>> {
+        let mut out = Vec::new();
+        for id in self.doc_ids()? {
+            if let Some((snap, updates)) = self.doc_load(&id)? {
+                out.push((id, snap, updates));
+            }
+        }
+        Ok(out)
     }
 
     // ---- meta ----
@@ -316,6 +389,43 @@ impl Store {
     }
 }
 
+fn key_pragma(key: &[u8; 32]) -> String {
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    format!("\"x'{hex}'\"")
+}
+
+fn apply_key(conn: &Connection, key: &[u8; 32]) -> Result<()> {
+    conn.execute_batch(&format!("PRAGMA key = {};", key_pragma(key)))?;
+    Ok(())
+}
+
+/// True when the file is a readable SQLite database without a key.
+fn is_plaintext(path: &Path) -> bool {
+    std::fs::read(path)
+        .map(|b| b.starts_with(b"SQLite format 3\0"))
+        .unwrap_or(false)
+}
+
+/// Rewrites an unencrypted database as a SQLCipher one under `key`.
+fn encrypt_existing(path: &Path, key: &[u8; 32]) -> Result<()> {
+    let tmp = path.with_extension("enc-tmp");
+    let _ = std::fs::remove_file(&tmp);
+    {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
+        conn.execute_batch(&format!(
+            "ATTACH DATABASE '{}' AS enc KEY {}; SELECT sqlcipher_export('enc'); DETACH DATABASE enc;",
+            tmp.display().to_string().replace('\'', "''"),
+            key_pragma(key)
+        ))?;
+    }
+    for ext in ["db-wal", "db-shm"] {
+        let _ = std::fs::remove_file(path.with_extension(ext));
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
 /// Turns free text into an FTS5 prefix query: every word must match the start of a word.
 fn fts_query(q: &str) -> String {
     q.split_whitespace()
@@ -329,6 +439,26 @@ fn fts_query(q: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plaintext_database_is_encrypted_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("notes.db");
+        {
+            let s = Store::open(&p, None).unwrap();
+            s.meta_set("x", b"secret value").unwrap();
+        }
+        let key = [7u8; 32];
+        {
+            let s = Store::open(&p, Some(&key)).unwrap();
+            assert_eq!(s.meta_get("x").unwrap().unwrap(), b"secret value");
+        }
+        let raw = std::fs::read(&p).unwrap();
+        assert!(!raw.starts_with(b"SQLite format 3"));
+        assert!(!raw.windows(12).any(|w| w == b"secret value"));
+        assert!(Store::open(&p, Some(&[8u8; 32])).is_err());
+        assert!(Store::open(&p, None).is_err());
+    }
 
     #[test]
     fn search_finds_cyrillic_prefix() {

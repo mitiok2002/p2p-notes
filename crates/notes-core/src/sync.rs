@@ -402,6 +402,12 @@ impl SyncHandle {
                             continue;
                         }
                     }
+                    if crate::vault::is_vault_doc(&doc_id) {
+                        for data in core.vault_packets_for(&doc_id, their_vv.as_ref())? {
+                            let _ = ctl.send(Msg::Updates { doc_id: doc_id.clone(), data });
+                        }
+                        continue;
+                    }
                     let from = their_vv.unwrap_or_default();
                     let data = core.doc(&doc_id)?.export(ExportMode::updates(&from))?;
                     let _ = ctl.send(Msg::Updates { doc_id, data });

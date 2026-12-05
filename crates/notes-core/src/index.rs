@@ -25,6 +25,7 @@ const BLOCKS: &[&str] = &[
     "taskItem",
     "horizontalRule",
     "attachment",
+    "secret",
 ];
 
 pub fn extract(note_id: &str, doc: &LoroDoc) -> NoteContent {
@@ -85,6 +86,16 @@ fn walk(v: &LoroValue, lines: &mut Vec<String>, atts: &mut Vec<AttachmentRow>, n
                         });
                     }
                 }
+            }
+            if name == "secret" {
+                // only the label is indexed; the value never leaves the note
+                if let Some(LoroValue::Map(attrs)) = m.get("attributes") {
+                    if let Some(LoroValue::String(l)) = attrs.get("label") {
+                        lines.last_mut().unwrap().push_str(l);
+                    }
+                }
+                lines.push(String::new());
+                return;
             }
             if name == "hardBreak" {
                 lines.push(String::new());

@@ -21,6 +21,11 @@ const notes = new Map<string, { row: Row; doc: LoroDoc }>();
 const folders = [{ id: "f1", name: "Работа", created_at: Date.now() }];
 const blobs = new Map<string, Uint8Array>();
 let lastOpened = "";
+// vault mock: password "password123"
+const vault = { exists: false, unlocked: false, autolock_secs: 300 };
+const vnotes = new Map<string, { row: Row; doc: LoroDoc }>();
+let lastVault = "";
+const vaultEvent = (type: string) => setTimeout(() => emit("core-event", { type }), 0);
 
 function lines(v: any, out: string[]) {
   if (typeof v === "string") {
@@ -134,6 +139,72 @@ mockIPC((cmd, args: any) => {
       return blobs.get(args.hash)!.buffer;
     case "has_attachment":
       return blobs.has(args.hash);
+    case "vault_status":
+      return { ...vault };
+    case "vault_create":
+      Object.assign(vault, { exists: true, unlocked: true });
+      vaultEvent("vault_changed");
+      return "abandon ability able about above absent absorb abstract absurd abuse access accident account accuse achieve acid acoustic acquire across act action actor actress actual";
+    case "vault_unlock":
+      if (args.password !== "password123") throw "Неверный мастер-пароль";
+      vault.unlocked = true;
+      vaultEvent("vault_changed");
+      return null;
+    case "vault_lock":
+      vault.unlocked = false;
+      vaultEvent("vault_locked");
+      return null;
+    case "vault_list": {
+      if (!vault.unlocked) throw "Сейф закрыт";
+      let rows = [...vnotes.values()].map((n) => n.row).filter((r) => (args.trash ? r.deleted_at != null : r.deleted_at == null));
+      if (args.query) rows = rows.filter((r) => (r.title + " " + r.snippet).toLowerCase().includes(args.query.toLowerCase()));
+      return rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated_at - a.updated_at);
+    }
+    case "vault_create_note": {
+      const id = crypto.randomUUID();
+      vnotes.set(id, {
+        doc: new LoroDoc(),
+        row: { id, folder_id: "", title: "", snippet: "", created_at: Date.now(), updated_at: Date.now(), pinned: false, deleted_at: null, has_attachments: false },
+      });
+      return id;
+    }
+    case "vault_note_snapshot":
+      lastVault = args.id;
+      return vnotes.get(args.id)!.doc.export({ mode: "snapshot" }).buffer;
+    case "vault_push_update": {
+      const n = vnotes.get(lastVault)!;
+      n.doc.import(args instanceof Uint8Array ? args : new Uint8Array(args));
+      const out: string[] = [];
+      lines(n.doc.getMap("doc").toJSON(), out);
+      const ls = out.map((x) => x.trim()).filter(Boolean);
+      n.row.title = ls[0] ?? "";
+      n.row.snippet = ls.slice(1).join(" ").slice(0, 120);
+      n.row.updated_at = Date.now();
+      vaultEvent("vault_changed");
+      return null;
+    }
+    case "vault_pin":
+      vnotes.get(args.id)!.row.pinned = args.pinned;
+      vaultEvent("vault_changed");
+      return null;
+    case "vault_delete":
+      vnotes.get(args.id)!.row.deleted_at = Date.now();
+      vaultEvent("vault_changed");
+      return null;
+    case "vault_restore":
+      vnotes.get(args.id)!.row.deleted_at = null;
+      vaultEvent("vault_changed");
+      return null;
+    case "vault_purge":
+      vnotes.delete(args.id);
+      vaultEvent("vault_changed");
+      return null;
+    case "bio_status":
+      return { available: true, enabled: false, kind: "touch_id" };
+    case "backup_settings":
+      return { dir: null, last: Date.now() - 2 * 86400e3, auto_supported: true };
+    case "copy_secret":
+      return null;
     default:
       return null;
   }

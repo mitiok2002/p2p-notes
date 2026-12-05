@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronLeft, Paperclip, Pin, Search, SquarePen } from "@lucide/svelte";
+  import { ChevronLeft, Lock, Paperclip, Pin, Search, Settings, SquarePen, Trash2 } from "@lucide/svelte";
   import { formatDate, type NoteRow } from "../lib/api";
 
   let {
@@ -12,6 +12,7 @@
     onopen,
     onnew,
     onback,
+    vault,
   }: {
     notes: NoteRow[];
     title: string;
@@ -22,6 +23,8 @@
     onopen: (id: string) => void;
     onnew: () => void;
     onback: () => void;
+    /** Vault list: lock, settings and a trash toggle in the header. */
+    vault?: { onlock: () => void; onsettings: () => void; ontrash: () => void };
   } = $props();
 </script>
 
@@ -34,6 +37,13 @@
       <button class="btn" onclick={onback} title="Папки"><ChevronLeft size={20} /></button>
     {/if}
     <h1 class="flex-1 truncate text-base font-semibold">{title}</h1>
+    {#if vault}
+      <button class="btn" class:on={trash} onclick={vault.ontrash} title={trash ? "Назад к сейфу" : "Корзина сейфа"}
+        ><Trash2 size={17} /></button
+      >
+      <button class="btn" onclick={vault.onsettings} title="Настройки сейфа"><Settings size={17} /></button>
+      <button class="btn" onclick={vault.onlock} title="Закрыть сейф"><Lock size={17} /></button>
+    {/if}
     {#if !trash}
       <button class="btn" onclick={onnew} title="Новая заметка (⌘N)"><SquarePen size={18} /></button>
     {/if}
@@ -47,7 +57,7 @@
       <input class="flex-1 bg-transparent outline-none" placeholder="Поиск" bind:value={query} />
     </label>
   </div>
-  {#if trash}
+  {#if trash && !vault}
     <p class="px-4 pb-2 text-xs" style="color: var(--fg-dim)">Заметки удаляются навсегда через 30 дней.</p>
   {/if}
 
@@ -93,7 +103,8 @@
     border-radius: 6px;
     color: var(--fg-dim);
   }
-  .btn:hover {
+  .btn:hover,
+  .btn.on {
     background: var(--bg-hover);
     color: var(--fg);
   }

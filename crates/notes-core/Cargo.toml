@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
+argon2 = "0.5"
 base64 = "0.22"
+bip39 = "2"
 blake3 = "1"
 chacha20poly1305 = "0.10"
 data-encoding = "2"
@@ -14,13 +16,22 @@ iroh = "1.6"
 loro = "1.20"
 postcard = { version = "1", features = ["alloc"] }
 rand = "0.8"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = "1"
+
+# SQLCipher: CommonCrypto on Apple, a vendored OpenSSL on Android
+[target.'cfg(target_os = "android")'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rusqlite = { version = "0.37", features = ["bundled-sqlcipher"] }
 
 [dev-dependencies]
 tempfile = "3"

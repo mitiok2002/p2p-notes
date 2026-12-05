@@ -14,9 +14,10 @@
     FolderInput,
     Bold,
     Italic,
+    KeyRound,
   } from "@lucide/svelte";
-  import { api, b64ToBytes, formatDate, type Folder, type NoteRow } from "../lib/api";
-  import { addFiles, openNote, type NoteSession } from "../lib/editor";
+  import { api, b64ToBytes, formatDate, noteOps, vaultOps, type Folder, type NoteRow } from "../lib/api";
+  import { addFiles, insertSecret, openNote, type NoteSession } from "../lib/editor";
 
   let {
     id,
@@ -24,6 +25,7 @@
     folders,
     narrow,
     remote,
+    vault = false,
     onback,
     onerror,
     onremoved,
@@ -33,6 +35,7 @@
     folders: Folder[];
     narrow: boolean;
     remote: { id: string; data: string; n: number } | null;
+    vault?: boolean;
     onback: () => void;
     onerror: (e: unknown) => void;
     onremoved: () => void;
@@ -46,11 +49,12 @@
   let tick = $state(0);
   let lastRemote = 0;
   const inTrash = $derived(row?.deleted_at != null);
+  const ops = $derived(vault ? vaultOps : noteOps);
 
   onMount(async () => {
     try {
-      const snap = await api.noteSnapshot(id);
-      session = openNote(host, id, snap, onerror);
+      const snap = await ops.snapshot(id);
+      session = openNote(host, id, snap, onerror, ops.push);
       session.editor.on("transaction", () => queueMicrotask(() => tick++));
       session.editor.setEditable(!inTrash);
       if (!row?.title && !inTrash) session.editor.commands.focus("end");
@@ -131,22 +135,28 @@
         ><ListChecks size={17} /></button
       >
       <span class="sep"></span>
+      {#if vault}
+        <button class="tb" title="Секретное поле (пароль, PIN, ключ)" onclick={() => session && insertSecret(session.editor)}
+          ><KeyRound size={17} /></button
+        >
+      {/if}
       <button class="tb" title="Прикрепить файл" onclick={() => fileInput?.click()}><Paperclip size={17} /></button>
       <input bind:this={fileInput} type="file" multiple hidden onchange={pickFiles} />
     {/if}
     <div class="flex-1"></div>
     {#if inTrash}
-      <button class="tb text-sm" title="Восстановить" onclick={() => run(() => api.restoreNote(id))}>
+      <button class="tb text-sm" title="Восстановить" onclick={() => run(() => ops.restore(id))}>
         <RotateCcw size={16} /> <span class="ml-1">Восстановить</span>
       </button>
       <button
         class="tb text-sm text-red-500"
         title="Удалить навсегда"
-        onclick={() => confirm("Удалить заметку навсегда на всех устройствах?") && run(() => api.purgeNote(id), true)}
+        onclick={() => confirm("Удалить заметку навсегда на всех устройствах?") && run(() => ops.purge(id), true)}
       >
         <Trash2 size={16} />
       </button>
     {:else if row}
+      {#if !vault}
       <label class="tb relative" title="Переместить в папку">
         <FolderInput size={17} />
         <select
@@ -158,15 +168,16 @@
           {#each folders as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
         </select>
       </label>
+      {/if}
       <button
         class="tb"
         class:on={row.pinned}
         title={row.pinned ? "Открепить" : "Закрепить"}
-        onclick={() => run(() => api.pinNote(id, !row!.pinned))}
+        onclick={() => run(() => ops.pin(id, !row!.pinned))}
       >
         {#if row.pinned}<PinOff size={17} />{:else}<Pin size={17} />{/if}
       </button>
-      <button class="tb" title="В корзину" onclick={() => run(() => api.deleteNote(id), true)}><Trash2 size={17} /></button>
+      <button class="tb" title="В корзину" onclick={() => run(() => ops.remove(id), true)}><Trash2 size={17} /></button>
     {/if}
   </div>
 

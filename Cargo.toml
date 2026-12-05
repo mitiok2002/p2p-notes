@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/notes-core", "src-tauri"]
+members = ["crates/notes-core", "crates/tauri-plugin-native", "src-tauri"]
 
 [workspace.package]
 edition = "2021"
@@ -18,3 +18,9 @@ opt-level = 1
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# Argon2id is far too slow unoptimized; unlocking the vault in a debug build would take seconds
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

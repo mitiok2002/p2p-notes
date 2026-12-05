@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { FileText, Folder as FolderIcon, FolderPlus, Laptop, Trash2, Pencil, X } from "@lucide/svelte";
+  import { FileText, Folder as FolderIcon, FolderPlus, Laptop, Trash2, Pencil, X, Lock, LockOpen } from "@lucide/svelte";
   import { api, type Folder, type View } from "../lib/api";
 
   let {
     folders,
     view,
     narrow,
+    vaultOpen = false,
     onselect,
     onerror,
     onchanged,
@@ -13,6 +14,7 @@
     folders: { id: string; name: string; created_at: number }[];
     view: View;
     narrow: boolean;
+    vaultOpen?: boolean;
     onselect: (v: View) => void;
     onerror: (e: unknown) => void;
     onchanged: () => void;
@@ -140,6 +142,9 @@
   {/if}
 
   <div class="flex-1"></div>
+  <button class="item" class:active={active({ kind: "vault" })} onclick={() => onselect({ kind: "vault" })}>
+    {#if vaultOpen}<LockOpen size={16} />{:else}<Lock size={16} />{/if} Сейф
+  </button>
   <button class="item" class:active={active({ kind: "trash" })} onclick={() => onselect({ kind: "trash" })}>
     <Trash2 size={16} /> Корзина
   </button>

@@ -1,0 +1,15 @@
+[package]
+name = "tauri-plugin-native"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Android glue for Notes P2P: Keystore keys, biometrics, FLAG_SECURE, sensitive clipboard, system file pickers"
+links = "tauri-plugin-native"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

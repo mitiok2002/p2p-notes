@@ -98,7 +98,7 @@ async fn main() -> Result<()> {
     let _ = tracing_subscriber::fmt().with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "notes_core=info".into())).try_init();
     let args: Vec<String> = std::env::args().collect();
     let [_, dir, name, port] = &args[..] else { bail!("usage: cli <data-dir> <device-name> <port>") };
-    let core = Core::open(&Config { data_dir: dir.into(), device_name: name.clone(), public_network: true })?;
+    let core = Core::open(&Config { data_dir: dir.into(), device_name: name.clone(), public_network: true, db_key: None })?;
     core.start_sync(true).await?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port.parse::<u16>()?)).await?;
     println!("ready {} on {port}", core.device_id());
