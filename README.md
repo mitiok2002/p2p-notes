@@ -4,6 +4,11 @@
 
 - **Ядро** — `crates/notes-core` (Rust): заметки как Loro CRDT-документы, SQLite-индекс с полнотекстовым поиском (FTS5),
   зашифрованные вложения (XChaCha20-Poly1305), синхронизация и сопряжение устройств поверх [iroh](https://iroh.computer).
+- **Сейф** — заметки, зашифрованные ключом сейфа; ключ открывается мастер-паролем (Argon2id), ключом
+  восстановления из 24 слов или биометрией. На диск и в сеть уходят только зашифрованные «пакеты» изменений,
+  поэтому закрытый сейф тоже синхронизируется. Импорт из Bitwarden (JSON без шифрования).
+- **Хранение** — база SQLite зашифрована SQLCipher; ключ лежит в Keychain (macOS) или Android Keystore.
+  Резервные копии (`.npbackup`) шифруются так, что записать их можно без пароля, а открыть — только мастер-паролем.
 - **Приложение** — Tauri v2 (`src-tauri`) + Svelte 5 + TipTap (`src`). Редактор связан с Loro через `loro-prosemirror`.
 
 ## Запуск
@@ -11,7 +16,7 @@
 ```bash
 npm install
 npx tauri dev                    # macOS
-npx tauri android build --debug --apk --target aarch64   # Android
+./scripts/android-build.sh       # Android (debug APK, arm64)
 ```
 
 Для Android нужны `JAVA_HOME` (JBR 21 из Android Studio), `ANDROID_HOME`, `NDK_HOME`.
@@ -22,6 +27,10 @@ npx tauri android build --debug --apk --target aarch64   # Android
 NOTES_DATA_DIR=/tmp/notes-b NOTES_DEVICE_NAME="Mac B" ./target/debug/notes-p2p
 ```
 
+Ключ базы на macOS хранится в Keychain (служба `com.mitiok2002.notesp2p`). Неподписанная сборка после каждой
+пересборки спрашивает доступ к нему — нажмите «Разрешать всегда». Для автоматических проверок можно запустить с
+`NOTES_INSECURE_KEY_FILE=1`: тогда база не шифруется.
+
 ## Проверки
 
 ```bash
@@ -30,7 +39,12 @@ npx svelte-check
 ```
 
 `cargo run -p notes-core --example cli -- <dir> <имя> <порт>` — «безголовое» устройство: команды по TCP
-(`echo invite | nc 127.0.0.1 <порт>`), удобно для проверки синхронизации с телефоном или эмулятором.
+(`echo invite | nc 127.0.0.1 <порт>`), удобно для проверки синхронизации с телефоном или эмулятором. Есть и
+команды сейфа (`vault-create`, `vault-unlock`, `vault-add`, `vault-secret`…), резервных копий и импорта — список в
+начале `crates/notes-core/examples/cli.rs`.
+
+Нативная часть для Android (Keystore, биометрия, FLAG_SECURE, буфер обмена, системный выбор файлов) — плагин
+`crates/tauri-plugin-native` (Kotlin).
 
 `npx vite` в обычном браузере открывает интерфейс с имитацией бэкенда (`src/dev/mock.ts`, только в dev-режиме).
 
@@ -41,6 +55,8 @@ npx svelte-check
 | `catalog` | папки и метаданные заметок (папка, закреплена, удалена) |
 | `group` | доверенные устройства |
 | `note:<uuid>` | текст заметки (схема loro-prosemirror) |
+| `vault` | обёрнутые ключи сейфа, соль и параметры Argon2id, список окончательно удалённых заметок сейфа |
+| `vnote:<uuid>` | заметка сейфа: хранится и передаётся только как зашифрованные пакеты (`vault_packets`) |
 
 Вложения хранятся в `blobs/` зашифрованными; ключ файла лежит в узле вложения внутри заметки.
 Синхронизируются только с устройствами из `group`; приглашение — одноразовый код `NP1-…`, действует 15 минут.

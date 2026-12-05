@@ -5,6 +5,9 @@
 //! Then send one command per TCP connection, e.g. `echo invite | nc 127.0.0.1 7801`:
 //!   invite | join <code> | list | devices | add <line>|<line>... | append <note-id> <line> | show <note-id>
 //!   attach <note-id> <file-path>
+//!   vault-create <pw> | vault-unlock <pw> | vault-lock | vault-status | vault-list
+//!   vault-add <line>|<line>... | vault-append <id> <line> | vault-secret <id> <label> <value> | vault-show <id>
+//!   backup <path> | restore <path> <pw> | bitwarden <path>
 
 use std::time::Duration;
 
@@ -89,6 +92,65 @@ async fn run(core: &Core, line: &str) -> Result<String> {
             core.push_note_update(id, &doc.export(ExportMode::updates(&v))?)?;
             r.hash
         }
+        "vault-create" => core.vault_create(rest.trim())?,
+        "vault-unlock" => core.vault_unlock(rest.trim()).map(|_| "ok".to_string())?,
+        "vault-lock" => {
+            core.vault_lock();
+            "ok".into()
+        }
+        "vault-status" => format!("{:?}", core.vault_status()),
+        "vault-list" => core
+            .vault_list(None, false)?
+            .into_iter()
+            .map(|n| format!("{}\t{}\t{}", n.id, n.title, n.snippet))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "vault-add" => {
+            let id = core.vault_create_note()?;
+            let doc = LoroDoc::new();
+            doc.import(&core.vault_note_snapshot(&id)?)?;
+            let v = doc.oplog_vv();
+            push_paragraphs(&doc, &rest.split('|').collect::<Vec<_>>())?;
+            core.vault_push_update(&id, &doc.export(ExportMode::updates(&v))?)?;
+            id
+        }
+        "vault-append" => {
+            let (id, text) = rest.split_once(' ').context("vault-append <id> <text>")?;
+            let doc = LoroDoc::new();
+            doc.import(&core.vault_note_snapshot(id)?)?;
+            let v = doc.oplog_vv();
+            push_paragraphs(&doc, &[text])?;
+            core.vault_push_update(id, &doc.export(ExportMode::updates(&v))?)?;
+            "ok".into()
+        }
+        "vault-secret" => {
+            let mut it = rest.splitn(3, ' ');
+            let (id, label, value) = (it.next().unwrap_or(""), it.next().context("label")?, it.next().context("value")?);
+            let doc = LoroDoc::new();
+            doc.import(&core.vault_note_snapshot(id)?)?;
+            let v = doc.oplog_vv();
+            let children = doc.get_map("doc").get_or_create_container("children", LoroList::new())?;
+            let n = children.push_container(LoroMap::new())?;
+            n.insert("nodeName", "secret")?;
+            let attrs = n.insert_container("attributes", LoroMap::new())?;
+            attrs.insert("label", label)?;
+            attrs.insert("value", value)?;
+            n.insert_container("children", LoroList::new())?;
+            doc.commit();
+            core.vault_push_update(id, &doc.export(ExportMode::updates(&v))?)?;
+            "ok".into()
+        }
+        "vault-show" => {
+            let doc = LoroDoc::new();
+            doc.import(&core.vault_note_snapshot(rest.trim())?)?;
+            format!("{:?}", doc.get_deep_value())
+        }
+        "backup" => format!("{:?}", core.write_backup(std::path::Path::new(rest.trim()))?),
+        "restore" => {
+            let (path, pw) = rest.split_once(' ').context("restore <path> <pw>")?;
+            format!("{:?}", core.restore_backup(std::path::Path::new(path), pw)?)
+        }
+        "bitwarden" => format!("{:?}", core.import_bitwarden(&std::fs::read_to_string(rest.trim())?)?),
         _ => bail!("unknown command {cmd}"),
     })
 }

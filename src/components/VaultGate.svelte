@@ -34,10 +34,24 @@
   const score = $derived(passwordScore(password));
   const scoreText = ["слишком короткий", "слабый", "средний", "хороший", "сильный"];
 
-  onMount(async () => {
-    bio = await api.bioStatus().catch(() => null);
-    // offer the fingerprint right away, like other password apps
-    if (mode === "unlock" && bio?.enabled && bio.available && /android/i.test(navigator.userAgent)) unlockBio();
+  onMount(() => {
+    // offer the fingerprint right away, like other password apps — once the app is on screen
+    const once = () => {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", once);
+      if (mode === "unlock" && bio?.enabled && bio.available) unlockBio();
+    };
+    api
+      .bioStatus()
+      .catch(() => null)
+      .then((b) => {
+        bio = b;
+        if (mode === "unlock" && b?.enabled && b.available && /android/i.test(navigator.userAgent)) {
+          if (document.visibilityState === "visible") unlockBio();
+          else document.addEventListener("visibilitychange", once);
+        }
+      });
+    return () => document.removeEventListener("visibilitychange", once);
   });
 
   async function run(f: () => Promise<void>) {
@@ -78,10 +92,18 @@
     });
 
   async function unlockBio() {
-    await run(async () => {
+    busy = true;
+    error = null;
+    try {
       await api.bioUnlock();
       onopened();
-    });
+    } catch (e) {
+      // closing the fingerprint sheet is not an error
+      const t = errorText(e);
+      if (!/cancel|отмен/i.test(t)) error = t;
+    } finally {
+      busy = false;
+    }
   }
 
   const recover = () =>
