@@ -71,7 +71,12 @@ struct Peer {
 struct Inflight {
     peer: EndpointId,
     tried: HashSet<EndpointId>,
+    /// Last time the request was sent or a chunk arrived; stalled requests are retried.
+    progress: Instant,
 }
+
+/// A blob request with no chunk for this long is sent again.
+const BLOB_STALL: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(crate) struct SyncHandle {
@@ -442,7 +447,11 @@ impl SyncHandle {
                         core.blob_arrived(&hash);
                         self.fetch_blobs();
                     }
-                    Ok(false) => {}
+                    Ok(false) => {
+                        if let Some(f) = self.inner.inflight.lock().unwrap().get_mut(&hash) {
+                            f.progress = Instant::now();
+                        }
+                    }
                     Err(e) => {
                         warn!(%hash, "blob chunk rejected: {e}");
                         let _ = std::fs::remove_file(core.blobs().part_path(&hash));
@@ -460,6 +469,7 @@ impl SyncHandle {
                     match next {
                         Some(n) => {
                             f.peer = n;
+                            f.progress = Instant::now();
                             peers.get(&n).and_then(|c| c.first()).map(|c| c.ctl.clone())
                         }
                         None => {
@@ -484,16 +494,23 @@ impl SyncHandle {
             return;
         }
         let peers = self.inner.peers.lock().unwrap();
-        let Some((&peer, conns)) = peers.iter().next() else { return };
-        let Some(conn) = conns.first() else { return };
+        // the newest connection: older ones to the same device may be half-dead
+        let Some((peer, conn)) = peers
+            .iter()
+            .filter_map(|(id, conns)| conns.iter().max_by_key(|c| c.conn_id).map(|c| (*id, c)))
+            .max_by_key(|(_, c)| c.conn_id)
+        else {
+            return;
+        };
         let mut inflight = self.inner.inflight.lock().unwrap();
+        inflight.retain(|_, f| f.progress.elapsed() < BLOB_STALL);
         for hash in missing {
             if inflight.contains_key(&hash) {
                 continue;
             }
             let offset = self.inner.core.blobs().part_len(&hash);
             if conn.ctl.send(Msg::BlobWant { hash: hash.clone(), offset }).is_ok() {
-                inflight.insert(hash, Inflight { peer, tried: HashSet::from([peer]) });
+                inflight.insert(hash, Inflight { peer, tried: HashSet::from([peer]), progress: Instant::now() });
             }
         }
     }
@@ -501,6 +518,7 @@ impl SyncHandle {
 
 async fn dial_loop(handle: SyncHandle) {
     loop {
+        handle.fetch_blobs();
         let connected: HashSet<EndpointId> = handle.online_peers().into_iter().collect();
         for peer in handle.inner.core.trusted_peers() {
             if connected.contains(&peer) || !handle.inner.dialing.lock().unwrap().insert(peer) {

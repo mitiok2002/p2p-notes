@@ -64,6 +64,12 @@
   onMount(() => {
     const onResize = () => (width = window.innerWidth);
     window.addEventListener("resize", onResize);
+    const onPop = () => {
+      if (!backEntry) return;
+      backEntry = false;
+      leaveEditorPane();
+    };
+    window.addEventListener("popstate", onPop);
     api.info().then((i) => (info = i), showError);
     refreshFolders();
     const un = onCoreEvent((e) => {
@@ -85,6 +91,7 @@
     });
     return () => {
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("popstate", onPop);
       un.then((f) => f());
     };
   });
@@ -95,6 +102,7 @@
     if (v.kind === "devices") {
       selected = null;
       pane = "editor";
+      pushBack();
     } else {
       pane = "list";
     }
@@ -103,6 +111,25 @@
   function openNote(id: string) {
     selected = id;
     pane = "editor";
+    pushBack();
+  }
+
+  // Phone layout: the system Back gesture walks the webview history, so opening a note (or the
+  // devices page) adds an entry and Back returns to the list instead of closing the app.
+  let backEntry = false;
+  function pushBack() {
+    if (narrow && !backEntry) {
+      history.pushState({ notes: "editor" }, "");
+      backEntry = true;
+    }
+  }
+  function back() {
+    if (backEntry) history.back();
+    else leaveEditorPane();
+  }
+  function leaveEditorPane() {
+    if (view.kind === "devices") pane = "sidebar";
+    else closeEditor();
   }
 
   async function newNote() {
@@ -119,7 +146,10 @@
 
   /** Leaving a note that is still empty throws it away instead of cluttering the list. */
   async function leaveNote(id: string) {
-    const row = notes.find((n) => n.id === id);
+    // let in-flight edits reach the core before judging the note empty
+    await new Promise((r) => setTimeout(r, 400));
+    if (selected === id) return;
+    const row = (await api.listNotes(null, null, false).catch(() => [])).find((n) => n.id === id);
     if (row && !row.title && !row.snippet && !row.has_attachments && row.deleted_at == null) {
       try {
         await api.purgeNote(id);
@@ -185,7 +215,7 @@
   {#if !narrow || pane === "editor"}
     <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
       {#if view.kind === "devices"}
-        <Devices {info} {narrow} tick={devicesTick} onback={() => (pane = "sidebar")} onerror={showError} />
+        <Devices {info} {narrow} tick={devicesTick} onback={back} onerror={showError} />
       {:else if selected}
         {#key selected}
           <NoteEditor
@@ -194,9 +224,13 @@
             {folders}
             {narrow}
             {remote}
-            onback={closeEditor}
+            onback={back}
             onerror={showError}
             onremoved={() => {
+              if (backEntry) {
+                backEntry = false;
+                history.back();
+              }
               selected = null;
               pane = "list";
               refreshNotes();
