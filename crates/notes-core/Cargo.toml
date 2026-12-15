@@ -27,11 +27,11 @@ uuid = { version = "1", features = ["v4"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = "1"
 
-# SQLCipher: CommonCrypto on Apple, a vendored OpenSSL on Android
-[target.'cfg(target_os = "android")'.dependencies]
+# SQLCipher: CommonCrypto on Apple, vendored OpenSSL on Android & Windows, system OpenSSL on Linux
+[target.'cfg(any(target_os = "android", target_os = "windows"))'.dependencies]
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "windows")))'.dependencies]
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher"] }
 
 [dev-dependencies]

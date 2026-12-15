@@ -65,7 +65,12 @@ export type AppInfo = {
   device_name: string;
   platform: string;
   data_dir: string;
+  version: string;
 };
+
+export type UpdateInfo = { version: string; notes: string | null; pubDate: string | null };
+export type UpdateProgress = { phase: string; downloadedBytes: number; totalBytes: number | null };
+export type InstallUpdateResult = { started: boolean; needsInstallPermission: boolean; message: string | null };
 
 export type AttachmentInfo = {
   hash: string;
@@ -231,6 +236,8 @@ export const api = {
   backupSettings: () => invoke<BackupSettings>("backup_settings"),
   setBackupDir: (clear: boolean) => invoke<string | null>("set_backup_dir", { clear }),
   setScreenProtected: (on: boolean) => invoke("set_screen_protected", { on }),
+  checkForUpdate: () => invoke<UpdateInfo | null>("check_for_update"),
+  installUpdate: () => withExternalUi(() => invoke<InstallUpdateResult>("install_update")),
 };
 
 /** Note operations, for regular notes or for the vault. */
@@ -263,6 +270,24 @@ export const vaultOps: NoteOps = {
 
 export function onCoreEvent(cb: (e: CoreEvent) => void): Promise<UnlistenFn> {
   return listen<CoreEvent>("core-event", (e) => cb(e.payload));
+}
+
+export async function onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<UnlistenFn> {
+  const onDom = (e: Event) => {
+    const detail = (e as CustomEvent<UpdateProgress>).detail;
+    if (detail) cb(detail);
+  };
+  window.addEventListener("notes-update-progress", onDom);
+  try {
+    const unlistenTauri = await listen<UpdateProgress>("update-progress", (e) => cb(e.payload));
+    return () => {
+      unlistenTauri();
+      window.removeEventListener("notes-update-progress", onDom);
+    };
+  } catch (err) {
+    window.removeEventListener("notes-update-progress", onDom);
+    throw err;
+  }
 }
 
 export function b64ToBytes(s: string): Uint8Array {

@@ -1,6 +1,7 @@
 //! Tauri shell: thin commands over `notes-core`. All logic lives in the core crate.
 
 mod platform;
+mod updater;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use notes_core::{
@@ -69,6 +70,7 @@ struct AppInfo {
     device_name: String,
     platform: &'static str,
     data_dir: String,
+    version: &'static str,
 }
 
 #[tauri::command]
@@ -78,6 +80,7 @@ fn app_info(s: State<'_, AppState>) -> AppInfo {
         device_name: s.core.device_name(),
         platform: std::env::consts::OS,
         data_dir: s.core.data_dir().display().to_string(),
+        version: env!("CARGO_PKG_VERSION"),
     }
 }
 
@@ -590,6 +593,16 @@ async fn scan_qr(app: tauri::AppHandle) -> R<Option<String>> {
 }
 
 #[tauri::command]
+async fn check_for_update(app: tauri::AppHandle) -> R<Option<updater::UpdateInfo>> {
+    updater::check_for_update(&app).await
+}
+
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> R<updater::InstallUpdateResult> {
+    updater::install_update(&app).await
+}
+
+#[tauri::command]
 async fn save_text_file(
     app: tauri::AppHandle,
     name: String,
@@ -679,6 +692,8 @@ pub fn run() {
         .plugin(tauri_plugin_native::init());
     #[cfg(not(target_os = "android"))]
     let builder = builder.plugin(tauri_plugin_dialog::init());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .setup(|app| {
             // NOTES_DATA_DIR lets a second copy run on the same machine (sync testing).
@@ -729,6 +744,14 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_secs(60));
                     auto_backup_if_due(&backup_core, false);
                     std::thread::sleep(std::time::Duration::from_secs(3600 - 60));
+                });
+            }
+            #[cfg(target_os = "android")]
+            {
+                use tauri_plugin_native::NativeExt;
+                let cleanup_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    let _ = cleanup_handle.native().cleanup_stale_updates();
                 });
             }
             app.manage(AppState { core });
@@ -808,6 +831,8 @@ pub fn run() {
             set_backup_dir,
             scan_qr,
             save_text_file,
+            check_for_update,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

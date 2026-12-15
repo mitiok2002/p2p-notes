@@ -18,6 +18,7 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.WindowManager
+import android.webkit.WebView
 import androidx.activity.result.ActivityResult
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
@@ -40,6 +41,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
 
 @InvokeArg
 class KeyArgs {
@@ -74,6 +76,18 @@ class UriArgs {
     lateinit var uri: String
 }
 
+@InvokeArg
+class FetchManifestArgs {
+    lateinit var url: String
+}
+
+@InvokeArg
+class InstallUpdateArgs {
+    lateinit var url: String
+    lateinit var sha256: String
+    lateinit var version: String
+}
+
 /**
  * Android glue for Notes P2P. All secrets stay in app-private storage, wrapped by keys that
  * never leave the Android Keystore:
@@ -86,6 +100,13 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
     private val keyStore: KeyStore by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
     private val dbKeyFile get() = File(activity.filesDir, "db.key.enc")
     private val bioFile get() = File(activity.filesDir, "vault.bio.enc")
+    @Volatile
+    private var webViewRef: WebView? = null
+
+    override fun load(webView: WebView) {
+        super.load(webView)
+        webViewRef = webView
+    }
 
     private fun keystoreKey(alias: String, biometric: Boolean): SecretKey {
         (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
@@ -363,5 +384,69 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
                     invoke.reject("QR: ${e.message ?: e.javaClass.simpleName}")
                 }
         }
+    }
+
+    // ------------------------------------------------------------------ in-app updates
+
+    private fun emitUpdateProgress(phase: String, downloadedBytes: Long, totalBytes: Long?) {
+        val webView = webViewRef ?: return
+        val payload = JSONObject()
+            .put("phase", phase)
+            .put("downloadedBytes", downloadedBytes)
+            .put("totalBytes", totalBytes ?: JSONObject.NULL)
+            .toString()
+        val js = "window.dispatchEvent(new CustomEvent('notes-update-progress', { detail: $payload }));"
+        activity.runOnUiThread {
+            webView.evaluateJavascript(js, null)
+        }
+    }
+
+    @Command
+    fun fetchUpdateManifest(invoke: Invoke) {
+        val args = invoke.parseArgs(FetchManifestArgs::class.java)
+        Thread {
+            try {
+                val body = UpdateInstaller.fetchManifest(args.url)
+                invoke.resolve(JSObject().put("body", body))
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Failed to fetch update manifest")
+            }
+        }.start()
+    }
+
+    @Command
+    fun installAndroidUpdate(invoke: Invoke) {
+        val args = invoke.parseArgs(InstallUpdateArgs::class.java)
+        Thread {
+            try {
+                val res = UpdateInstaller.downloadAndInstall(
+                    context = activity,
+                    url = args.url,
+                    expectedSha256 = args.sha256,
+                    version = args.version,
+                ) { phase, downloadedBytes, totalBytes ->
+                    emitUpdateProgress(phase, downloadedBytes, totalBytes)
+                }
+                val obj = JSObject()
+                    .put("started", res.started)
+                    .put("needsInstallPermission", res.needsInstallPermission)
+                    .put("message", res.message ?: JSONObject.NULL)
+                invoke.resolve(obj)
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Failed to install update")
+            }
+        }.start()
+    }
+
+    @Command
+    fun cleanupStaleUpdates(invoke: Invoke) {
+        Thread {
+            try {
+                UpdateInstaller.cleanupStaleUpdates(activity)
+                invoke.resolve()
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "Failed to clean up stale updates")
+            }
+        }.start()
     }
 }
