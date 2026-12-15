@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-native"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 license.workspace = true
 description = "Android glue for Notes P2P: Keystore keys, biometrics, FLAG_SECURE, sensitive clipboard, system file pickers"
