@@ -371,7 +371,7 @@ jobs:
 
           mkdir -p dist-android
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/notes-p2p-release.keystore
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -P 16 -p -f 4 "$APK_IN" "/tmp/aligned.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -P 16 -f 4 "$APK_IN" "/tmp/aligned.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
             --ks /tmp/notes-p2p-release.keystore \
             --ks-key-alias "$ANDROID_KEY_ALIAS" \

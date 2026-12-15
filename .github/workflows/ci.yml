@@ -248,7 +248,7 @@ jobs:
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           mkdir -p dist-android
 
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -P 16 -p -f 4 "$APK_IN" "/tmp/aligned.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -P 16 -f 4 "$APK_IN" "/tmp/aligned.apk"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "/tmp/aligned.apk"
 
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
