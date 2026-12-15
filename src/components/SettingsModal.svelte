@@ -1,13 +1,40 @@
 <script lang="ts">
-  import { Monitor, Moon, Sun, X } from "@lucide/svelte";
-  import { t } from "../lib/i18n";
+  import { ChevronDown, ChevronRight, Download, Monitor, Moon, RefreshCw, Sun, X } from "@lucide/svelte";
+  import { formatSize, t } from "../lib/i18n";
   import { prefs, setFont, setLang, setTheme, type FontPref, type LangPref, type ThemePref } from "../lib/prefs";
+  import { checkForUpdate, installUpdate, updater } from "../lib/updater.svelte";
 
   let {
+    appVersion,
     onclose,
   }: {
+    appVersion?: string;
     onclose: () => void;
   } = $props();
+
+  let notesOpen = $state(false);
+
+  const busy = $derived(
+    updater.status === "checking" ||
+      updater.status === "downloading" ||
+      updater.status === "verifying" ||
+      updater.status === "installing",
+  );
+
+  const progressPct = $derived.by(() => {
+    const p = updater.progress;
+    if (!p || !p.totalBytes || p.totalBytes <= 0) return null;
+    return Math.min(100, Math.round((p.downloadedBytes / p.totalBytes) * 100));
+  });
+
+  const progressLabel = $derived.by(() => {
+    const p = updater.progress;
+    if (!p) return "";
+    if (progressPct !== null && p.totalBytes) {
+      return `${progressPct}% (${formatSize(p.downloadedBytes)} / ${formatSize(p.totalBytes)})`;
+    }
+    return formatSize(p.downloadedBytes);
+  });
 
   const langOptions: { value: LangPref; labelKey: "settings.langSystem" | "settings.langRu" | "settings.langEn" }[] = [
     { value: "system", labelKey: "settings.langSystem" },
@@ -53,7 +80,7 @@
   }}
 >
   <div
-    class="w-full max-w-md rounded-2xl border p-5 shadow-2xl"
+    class="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border p-5 shadow-2xl"
     style="background: var(--bg-elevated); border-color: var(--border)"
   >
     <div class="mb-4 flex items-center justify-between">
@@ -138,6 +165,125 @@
             {t("settings.previewBody")}
           </p>
         </div>
+      </div>
+
+      <!-- Updates -->
+      <div class="border-t pt-4" style="border-color: var(--border)">
+        <div class="mb-2 text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">
+          {t("update.section")}
+        </div>
+
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs" style="color: var(--fg-dim)">
+            {t("update.currentVersion", { version: appVersion ?? "..." })}
+          </span>
+          <button
+            type="button"
+            class="seg-btn shrink-0 !px-2.5 !py-1.5 text-xs"
+            disabled={busy}
+            onclick={() => checkForUpdate(false)}
+          >
+            <RefreshCw size={13} class={updater.status === "checking" ? "animate-spin" : ""} />
+            <span>{updater.status === "checking" ? t("update.checking") : t("update.check")}</span>
+          </button>
+        </div>
+
+        {#if updater.status === "up-to-date"}
+          <p class="mt-2 text-xs font-medium" style="color: var(--ok)">{t("update.upToDate")}</p>
+        {:else if updater.status === "error" && !updater.available}
+          <p class="mt-2 text-xs" style="color: var(--danger)">
+            {updater.error || t("update.error")}
+          </p>
+        {/if}
+
+        {#if updater.available}
+          <div
+            class="mt-3 rounded-xl border p-3"
+            style="border-color: var(--accent); background: var(--accent-soft)"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-semibold" style="color: var(--accent-strong)">
+                {t("update.available", { version: updater.available.version })}
+              </span>
+              {#if updater.available.notes?.trim()}
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-0.5 text-xs font-medium"
+                  style="color: var(--accent-strong)"
+                  onclick={() => (notesOpen = !notesOpen)}
+                >
+                  {#if notesOpen}
+                    <ChevronDown size={14} />
+                    <span>{t("update.hideNotes")}</span>
+                  {:else}
+                    <ChevronRight size={14} />
+                    <span>{t("update.showNotes")}</span>
+                  {/if}
+                </button>
+              {/if}
+            </div>
+
+            {#if notesOpen && updater.available.notes?.trim()}
+              <div
+                class="mt-2 max-h-40 overflow-y-auto rounded-lg border p-2.5 text-xs leading-relaxed whitespace-pre-wrap"
+                style="border-color: var(--border); background: var(--bg); color: var(--fg)"
+              >
+                {updater.available.notes}
+              </div>
+            {/if}
+
+            {#if updater.status === "downloading" || updater.status === "verifying" || updater.status === "installing"}
+              <div class="mt-2.5">
+                <div class="mb-1 text-xs" style="color: var(--fg)">
+                  {#if updater.status === "downloading"}
+                    {t("update.downloading", { progress: progressLabel })}
+                  {:else if updater.status === "verifying"}
+                    {t("update.verifying")}
+                  {:else}
+                    {t("update.installing")}
+                  {/if}
+                </div>
+                <div class="h-1.5 w-full overflow-hidden rounded-full" style="background: var(--border)">
+                  <div
+                    class="h-full rounded-full transition-all duration-150 {updater.status !== 'downloading' ||
+                    progressPct === null
+                      ? 'animate-pulse'
+                      : ''}"
+                    style="background: var(--accent); width: {updater.status === 'downloading'
+                      ? progressPct !== null
+                        ? `${progressPct}%`
+                        : '45%'
+                      : '100%'}"
+                  ></div>
+                </div>
+              </div>
+            {:else if updater.status === "permission-needed"}
+              <p class="mt-2 text-xs leading-relaxed" style="color: var(--warn)">
+                {t("update.permissionHint")}
+              </p>
+              {#if updater.error}
+                <p class="mt-1 text-xs" style="color: var(--fg-dim)">{updater.error}</p>
+              {/if}
+            {:else if updater.status === "error" && updater.error}
+              <p class="mt-2 text-xs" style="color: var(--danger)">{updater.error}</p>
+            {/if}
+
+            <div class="mt-2.5 flex justify-end">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                style="background: var(--accent); color: var(--accent-fg)"
+                disabled={busy}
+                onclick={installUpdate}
+              >
+                <Download size={13} />
+                <span>
+                  {updater.status === "permission-needed" ? t("update.installAgain") : t("update.install")}
+                </span>
+              </button>
+            </div>
+          </div>
+        {/if}
       </div>
     </div>
   </div>

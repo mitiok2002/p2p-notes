@@ -183,6 +183,24 @@ const ru = {
   "settings.previewTitle": "Заголовок заметки",
   "settings.previewBody": "Спокойный шрифт для длинных мыслей, списков дел и фрагментов кода.",
 
+  // Updates
+  "update.section": "Обновления",
+  "update.currentVersion": "Текущая версия: v{version}",
+  "update.check": "Проверить обновления",
+  "update.checking": "Проверка...",
+  "update.upToDate": "Установлена актуальная версия",
+  "update.available": "Доступна версия v{version}",
+  "update.install": "Обновить",
+  "update.installAgain": "Установить снова",
+  "update.downloading": "Загрузка... {progress}",
+  "update.verifying": "Проверка целостности...",
+  "update.installing": "Установка обновления...",
+  "update.permissionHint": "Разрешите установку из неизвестных источников для Notes P2P в открывшихся настройках, затем нажмите «Установить снова».",
+  "update.showNotes": "Что нового",
+  "update.hideNotes": "Скрыть описание",
+  "update.bannerAction": "Обновить",
+  "update.error": "Не удалось проверить обновления",
+
   // Devices
   "devices.title": "Устройства",
   "devices.thisDevice": "Это устройство",
@@ -507,6 +525,24 @@ const en: Record<I18nKey, string> = {
   "settings.fontMono": "Mono",
   "settings.previewTitle": "Note title",
   "settings.previewBody": "A calm typeface for long-form thoughts, checklists, and code snippets.",
+
+  // Updates
+  "update.section": "Updates",
+  "update.currentVersion": "Current version: v{version}",
+  "update.check": "Check for updates",
+  "update.checking": "Checking...",
+  "update.upToDate": "You're up to date",
+  "update.available": "Version v{version} is available",
+  "update.install": "Download & Install",
+  "update.installAgain": "Install again",
+  "update.downloading": "Downloading... {progress}",
+  "update.verifying": "Verifying checksum...",
+  "update.installing": "Installing update...",
+  "update.permissionHint": "Allow installing unknown apps for Notes P2P in Settings, then tap Install again.",
+  "update.showNotes": "Release notes",
+  "update.hideNotes": "Hide release notes",
+  "update.bannerAction": "Update",
+  "update.error": "Update check failed",
 
   // Devices
   "devices.title": "Devices",

@@ -20,6 +20,14 @@ pub struct Picked {
     pub uri: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallUpdateResult {
+    pub started: bool,
+    pub needs_install_permission: bool,
+    pub message: Option<String>,
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use super::*;
@@ -47,6 +55,11 @@ mod android {
     struct ScanResp {
         cancelled: bool,
         text: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct ManifestResp {
+        body: String,
     }
 
     fn b64(s: &str) -> Result<Vec<u8>, String> {
@@ -105,6 +118,24 @@ mod android {
                 return Ok(None);
             }
             Ok(r.text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        }
+        pub fn fetch_update_manifest(&self, url: &str) -> Result<String, String> {
+            self.call::<ManifestResp>("fetchUpdateManifest", json!({ "url": url }))
+                .map(|r| r.body)
+        }
+        pub fn install_android_update(
+            &self,
+            url: &str,
+            sha256: &str,
+            version: &str,
+        ) -> Result<InstallUpdateResult, String> {
+            self.call(
+                "installAndroidUpdate",
+                json!({ "url": url, "sha256": sha256, "version": version }),
+            )
+        }
+        pub fn cleanup_stale_updates(&self) -> Result<(), String> {
+            self.call::<Value>("cleanupStaleUpdates", json!({})).map(|_| ())
         }
     }
 

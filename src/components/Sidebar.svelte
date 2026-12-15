@@ -28,6 +28,7 @@
     activeTag = null,
     narrow,
     vaultOpen = false,
+    hasUpdate = false,
     onselect,
     onselectTag,
     onopenSettings,
@@ -43,6 +44,7 @@
     activeTag?: string | null;
     narrow: boolean;
     vaultOpen?: boolean;
+    hasUpdate?: boolean;
     onselect: (v: View) => void;
     onselectTag: (tag: string | null) => void;
     onopenSettings: () => void;
@@ -391,7 +393,15 @@
       {/if}
     </button>
     <button class="item w-[calc(100%-1rem)]" onclick={onopenSettings}>
-      <Settings size={16} /> {t("sidebar.settings")}
+      <Settings size={16} />
+      <span class="flex-1 truncate">{t("sidebar.settings")}</span>
+      {#if hasUpdate}
+        <span
+          class="shrink-0"
+          style="width: 7px; height: 7px; border-radius: 9999px; background: var(--accent)"
+          aria-hidden="true"
+        ></span>
+      {/if}
     </button>
   </div>
 </nav>

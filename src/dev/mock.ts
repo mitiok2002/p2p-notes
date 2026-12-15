@@ -255,7 +255,13 @@ function collectFolderScope(rootId: string, includeSubfolders: boolean): Set<str
 mockIPC((cmd, args: any) => {
   switch (cmd) {
     case "app_info":
-      return { device_id: "mockdevice0000", device_name: "Браузер (mock)", platform: "web", data_dir: "-" };
+      return {
+        device_id: "mockdevice0000",
+        device_name: "Браузер (mock)",
+        platform: "web",
+        data_dir: "-",
+        version: "0.2.0",
+      };
 
     case "list_notes": {
       let rows = [...notes.values()].map((n) => ({ ...n.row, pdf_match: null as NoteRow["pdf_match"] }));
@@ -780,6 +786,10 @@ mockIPC((cmd, args: any) => {
       return null;
     case "set_screen_protected":
       return undefined;
+    case "check_for_update":
+      return null;
+    case "install_update":
+      return { started: false, needsInstallPermission: false, message: "Mock mode" };
     default:
       return null;
   }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { X } from "@lucide/svelte";
   import {
     api,
     onCoreEvent,
@@ -15,6 +16,7 @@
   import { notifyBlobReady } from "./lib/editor";
   import { t } from "./lib/i18n";
   import { initPrefs } from "./lib/prefs";
+  import { initUpdater, updater, dismissUpdateBanner } from "./lib/updater.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import NoteList from "./components/NoteList.svelte";
   import NoteEditor from "./components/NoteEditor.svelte";
@@ -179,6 +181,7 @@
 
   onMount(() => {
     initPrefs();
+    const stopUpdater = initUpdater();
     const onResize = () => (width = window.innerWidth);
     window.addEventListener("resize", onResize);
     const onPop = () => {
@@ -235,6 +238,7 @@
       }
     });
     return () => {
+      stopUpdater();
       clearInterval(devicesTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("popstate", onPop);
@@ -403,6 +407,7 @@
       {activeTag}
       {narrow}
       vaultOpen={vault?.unlocked ?? false}
+      hasUpdate={Boolean(updater.available)}
       onselect={selectView}
       onselectTag={selectTag}
       onopenSettings={() => (settingsOpen = true)}
@@ -532,7 +537,40 @@
 </div>
 
 {#if settingsOpen}
-  <SettingsModal onclose={() => (settingsOpen = false)} />
+  <SettingsModal appVersion={info?.version} onclose={() => (settingsOpen = false)} />
+{/if}
+
+{#if updater.available && !updater.dismissedBanner && !settingsOpen}
+  <div
+    class="fixed z-40 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg {narrow
+      ? 'inset-x-3'
+      : 'right-4 bottom-4 max-w-sm'}"
+    style="{narrow ? 'bottom: calc(0.75rem + var(--safe-bottom)); ' : ''}background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
+    role="status"
+  >
+    <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>
+    <span class="min-w-0 flex-1 truncate font-medium">
+      {t("update.available", { version: updater.available.version })}
+    </span>
+    <button
+      type="button"
+      class="shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold"
+      style="background: var(--accent); color: var(--accent-fg)"
+      onclick={() => (settingsOpen = true)}
+    >
+      {t("update.bannerAction")}
+    </button>
+    <button
+      type="button"
+      class="shrink-0 rounded-md p-1"
+      style="color: var(--fg-dim)"
+      title={t("common.close")}
+      aria-label={t("common.close")}
+      onclick={dismissUpdateBanner}
+    >
+      <X size={15} />
+    </button>
+  </div>
 {/if}
 
 {#if toastText}
