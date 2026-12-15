@@ -65,7 +65,7 @@ async fn pair_sync_merge_and_attachments() {
 
     // a stranger cannot sync before pairing
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(phone.list_notes(None, None, false).unwrap().len(), 1);
+    assert_eq!(phone.list_notes(None, None, false, None, None).unwrap().len(), 1);
 
     let code = mac.invite_code().unwrap();
     let host = phone.join(&code).await.unwrap();
@@ -74,11 +74,16 @@ async fn pair_sync_merge_and_attachments() {
     assert!(phone.join(&code).await.is_err());
 
     wait_for("both notes on both devices", || {
-        mac.list_notes(None, None, false).unwrap().len() == 2
-            && phone.list_notes(None, None, false).unwrap().len() == 2
+        mac.list_notes(None, None, false, None, None).unwrap().len() == 2
+            && phone.list_notes(None, None, false, None, None).unwrap().len() == 2
     })
     .await;
-    let titles: Vec<String> = phone.list_notes(None, None, false).unwrap().into_iter().map(|n| n.title).collect();
+    let titles: Vec<String> = phone
+        .list_notes(None, None, false, None, None)
+        .unwrap()
+        .into_iter()
+        .map(|n| n.title)
+        .collect();
     assert!(titles.contains(&"Покупки".to_string()), "{titles:?}");
     assert_eq!(mac.devices().unwrap().len(), 2);
     assert_eq!(phone.devices().unwrap().len(), 2);
@@ -97,19 +102,19 @@ async fn pair_sync_merge_and_attachments() {
     phone.push_note_update(&a, &ed_phone.export(ExportMode::updates(&v_phone)).unwrap()).unwrap();
     wait_for("merged note", || {
         let ok = |c: &Core| {
-            c.list_notes(None, Some("хлеб"), false).unwrap().len() == 1
-                && c.list_notes(None, Some("яйца"), false).unwrap().len() == 1
+            c.list_notes(None, Some("хлеб"), false, None, None).unwrap().len() == 1
+                && c.list_notes(None, Some("яйца"), false, None, None).unwrap().len() == 1
         };
         ok(&mac) && ok(&phone)
     })
     .await;
 
     // folders and trash travel through the catalog
-    let f = mac.create_folder("Работа").unwrap();
+    let f = mac.create_folder("Работа", None).unwrap();
     mac.move_note(&b, &f).unwrap();
-    wait_for("folder move", || phone.list_notes(Some(&f), None, false).unwrap().len() == 1).await;
+    wait_for("folder move", || phone.list_notes(Some(&f), None, false, None, None).unwrap().len() == 1).await;
     phone.delete_note(&b).unwrap();
-    wait_for("trash", || mac.list_notes(None, None, true).unwrap().len() == 1).await;
+    wait_for("trash", || mac.list_notes(None, None, true, None, None).unwrap().len() == 1).await;
 
     // attachment: 1.5 MB file added on the phone, fetched automatically by the Mac
     let mut events = mac.subscribe();
@@ -149,7 +154,7 @@ async fn pair_sync_merge_and_attachments() {
     wait_for("disconnect", || mac.devices().unwrap().iter().all(|d| !d.online)).await;
     phone.create_note("").unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(mac.list_notes(None, None, false).unwrap().len(), 1);
+    assert_eq!(mac.list_notes(None, None, false, None, None).unwrap().len(), 1);
 
     mac.shutdown().await;
     phone.shutdown().await;
@@ -174,7 +179,7 @@ async fn data_survives_restart() {
         id
     };
     let core = Core::open(&cfg).unwrap();
-    let notes = core.list_notes(None, None, false).unwrap();
+    let notes = core.list_notes(None, None, false, None, None).unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].title, "Заголовок");
     let doc = LoroDoc::new();

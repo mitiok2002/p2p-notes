@@ -30,6 +30,9 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -233,6 +236,7 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
         activity.runOnUiThread {
             if (args.on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            activity.window.setAttributes(activity.window.attributes)
             invoke.resolve()
         }
     }
@@ -335,6 +339,29 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("deleted", ok))
         } catch (e: Exception) {
             invoke.reject("Не удалось удалить файл: ${e.message}")
+        }
+    }
+
+    // ------------------------------------------------------------------ QR scanner
+
+    @Command
+    fun scanQr(invoke: Invoke) {
+        activity.runOnUiThread {
+            val options = GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .enableAutoZoom()
+                .build()
+            GmsBarcodeScanning.getClient(activity, options).startScan()
+                .addOnSuccessListener { barcode ->
+                    val raw = barcode.rawValue?.trim().orEmpty()
+                    invoke.resolve(JSObject().put("cancelled", raw.isEmpty()).put("text", raw))
+                }
+                .addOnCanceledListener {
+                    invoke.resolve(JSObject().put("cancelled", true))
+                }
+                .addOnFailureListener { e ->
+                    invoke.reject("QR: ${e.message ?: e.javaClass.simpleName}")
+                }
         }
     }
 }

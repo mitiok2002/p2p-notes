@@ -42,6 +42,13 @@ mod android {
         uri: Option<String>,
     }
 
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ScanResp {
+        cancelled: bool,
+        text: Option<String>,
+    }
+
     fn b64(s: &str) -> Result<Vec<u8>, String> {
         use base64_lite::decode;
         decode(s).ok_or_else(|| "bad base64 from Android".to_string())
@@ -91,6 +98,13 @@ mod android {
         pub fn delete_document(&self, uri: &str) -> Result<bool, String> {
             let v: Value = self.call("deleteDocument", json!({ "uri": uri }))?;
             Ok(v.get("deleted").and_then(Value::as_bool).unwrap_or(false))
+        }
+        pub fn scan_qr(&self) -> Result<Option<String>, String> {
+            let r: ScanResp = self.call("scanQr", json!({}))?;
+            if r.cancelled {
+                return Ok(None);
+            }
+            Ok(r.text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
         }
     }
 

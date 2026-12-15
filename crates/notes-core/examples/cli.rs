@@ -37,7 +37,7 @@ async fn run(core: &Core, line: &str) -> Result<String> {
         "invite" => core.invite_code()?,
         "join" => format!("joined {}", core.join(rest.trim()).await?),
         "list" => core
-            .list_notes(None, None, false)?
+            .list_notes(None, None, false, None, None)?
             .into_iter()
             .map(|n| format!("{}\t{}\t{}", n.id, n.title, n.snippet))
             .collect::<Vec<_>>()

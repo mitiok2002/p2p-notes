@@ -6,8 +6,10 @@ pub mod bitwarden;
 pub mod blobs;
 pub mod crypto;
 pub mod index;
+pub mod pdf;
 pub mod store;
 pub mod sync;
+pub mod tasks;
 pub mod vault;
 
 use std::{
@@ -17,13 +19,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer, VersionVector};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
 pub use blobs::{BlobRef, BlobStore};
-pub use store::{AttachmentRow, NoteRow};
+pub use store::{AttachmentRow, NoteRow, PdfMatch, TagCount};
+pub use tasks::{NoteCheckItem, NoteChecklist, QuickTask, TASKS_DOC};
 pub use vault::{VaultStatus, VAULT_DOC};
 
 pub const CATALOG: &str = "catalog";
@@ -61,6 +64,8 @@ pub enum Event {
     VaultChanged,
     /// The vault was locked (by the user, a timeout or another trigger).
     VaultLocked,
+    /// Quick tasks or note checklists changed.
+    TasksChanged,
 }
 
 /// Who produced an update: the UI / this core, or a connected peer.
@@ -72,10 +77,11 @@ pub enum Origin {
     Import,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Folder {
     pub id: String,
     pub name: String,
+    pub parent_id: String,
     pub created_at: i64,
 }
 
@@ -151,8 +157,40 @@ impl Core {
         };
         core.load_autolock();
         core.ensure_self_device()?;
+        core.reindex_v02_if_needed()?;
         core.purge_old_trash()?;
         Ok(core)
+    }
+
+    fn reindex_v02_if_needed(&self) -> Result<()> {
+        if self.inner.store.lock().unwrap().meta_get("v02_reindexed_2")?.is_some() {
+            return Ok(());
+        }
+        let doc_ids = self.inner.store.lock().unwrap().doc_ids()?;
+        for doc_id in doc_ids {
+            if let Some(note_id) = doc_id.strip_prefix(NOTE_PREFIX) {
+                if let Ok(doc) = self.doc(&doc_id) {
+                    let c = index::extract(note_id, &doc);
+                    for a in &c.attachments {
+                        if store::is_pdf_attachment(&a.mime, &a.name) {
+                            let _ = self.ensure_pdf_text_cached(a);
+                        }
+                    }
+                    self.inner.store.lock().unwrap().index_note_content(
+                        note_id,
+                        &c.title,
+                        &c.snippet,
+                        &c.body,
+                        &c.attachments,
+                        &c.inline_tags,
+                        &c.checklist,
+                    )?;
+                }
+            }
+        }
+        self.reindex_catalog()?;
+        self.inner.store.lock().unwrap().meta_set("v02_reindexed_2", b"1")?;
+        Ok(())
     }
 
     pub async fn start_sync(&self, public_network: bool) -> Result<()> {
@@ -268,16 +306,28 @@ impl Core {
 
     /// Runs a local edit on a document and records it.
     pub(crate) fn edit<T>(&self, doc_id: &str, f: impl FnOnce(&LoroDoc) -> Result<T>) -> Result<T> {
+        let (out, _) = self.edit_with_bytes(doc_id, f)?;
+        Ok(out)
+    }
+
+    pub(crate) fn edit_with_bytes<T>(
+        &self,
+        doc_id: &str,
+        f: impl FnOnce(&LoroDoc) -> Result<T>,
+    ) -> Result<(T, Option<Vec<u8>>)> {
         let doc = self.doc(doc_id)?;
         let before = doc.oplog_vv();
         let out = f(&doc)?;
         doc.commit();
-        if doc.oplog_vv() != before {
+        let exported = if doc.oplog_vv() != before {
             let bytes = doc.export(ExportMode::updates(&before))?;
             self.persist(doc_id, &doc, &bytes)?;
             self.after_change(doc_id, &doc, &bytes, Origin::Local)?;
-        }
-        Ok(out)
+            Some(bytes)
+        } else {
+            None
+        };
+        Ok((out, exported))
     }
 
     fn persist(&self, doc_id: &str, doc: &LoroDoc, bytes: &[u8]) -> Result<()> {
@@ -291,10 +341,25 @@ impl Core {
         Ok(())
     }
 
+    fn ensure_pdf_text_cached(&self, att: &AttachmentRow) -> Option<String> {
+        if let Ok(Some(cached)) = self.inner.store.lock().unwrap().attachment_text_get(&att.hash) {
+            return Some(cached);
+        }
+        if !self.inner.blobs.has(&att.hash) {
+            return None;
+        }
+        let plain = self.inner.blobs.get(&att.hash, &att.key).ok()?;
+        let text = pdf::extract_text(&plain);
+        let _ = self.inner.store.lock().unwrap().attachment_text_set(&att.hash, &text);
+        Some(text)
+    }
+
     fn after_change(&self, doc_id: &str, doc: &LoroDoc, bytes: &[u8], origin: Origin) -> Result<()> {
         if doc_id == CATALOG {
             self.reindex_catalog()?;
             self.emit(Event::NotesChanged);
+        } else if doc_id == TASKS_DOC {
+            self.emit(Event::TasksChanged);
         } else if doc_id == VAULT_DOC {
             self.vault_meta_changed()?;
         } else if doc_id == GROUP {
@@ -304,12 +369,27 @@ impl Core {
             }
         } else if let Some(note_id) = doc_id.strip_prefix(NOTE_PREFIX) {
             let c = index::extract(note_id, doc);
+            for a in &c.attachments {
+                if store::is_pdf_attachment(&a.mime, &a.name) {
+                    let _ = self.ensure_pdf_text_cached(a);
+                }
+            }
+            let had_tasks = self
+                .inner
+                .store
+                .lock()
+                .unwrap()
+                .list_note_checklists()
+                .map(|lists| lists.iter().any(|l| l.note_id == note_id))
+                .unwrap_or(false);
             self.inner.store.lock().unwrap().index_note_content(
                 note_id,
                 &c.title,
                 &c.snippet,
                 &c.body,
                 &c.attachments,
+                &c.inline_tags,
+                &c.checklist,
             )?;
             match origin {
                 Origin::Local => self.touch_note(note_id)?,
@@ -320,6 +400,9 @@ impl Core {
                 Origin::Import => {}
             }
             self.emit(Event::NotesChanged);
+            if !c.checklist.is_empty() || had_tasks {
+                self.emit(Event::TasksChanged);
+            }
             if !c.attachments.is_empty() {
                 self.request_missing_blobs();
             }
@@ -357,9 +440,25 @@ impl Core {
                 _ => String::new(),
             };
             let pinned = matches!(m.get("pinned"), Some(LoroValue::Bool(true)));
+            let is_checklist = matches!(m.get("is_checklist"), Some(LoroValue::Bool(true)));
             if matches!(m.get("purged"), Some(LoroValue::Bool(true))) {
                 store.index_remove_note(id)?;
                 continue;
+            }
+            let mut explicit_tags = Vec::new();
+            let mut suppressed_tags = Vec::new();
+            if let Some(LoroValue::Map(tm)) = m.get("tags") {
+                for (k, tv) in tm.iter() {
+                    let norm = index::normalize_tag(k);
+                    if norm.is_empty() {
+                        continue;
+                    }
+                    match tv {
+                        LoroValue::Bool(true) => explicit_tags.push(norm),
+                        LoroValue::Bool(false) => suppressed_tags.push(norm),
+                        _ => {}
+                    }
+                }
             }
             store.index_note_meta(
                 id,
@@ -368,12 +467,15 @@ impl Core {
                 i("updated_at").unwrap_or(0),
                 pinned,
                 i("deleted_at"),
+                is_checklist,
+                &explicit_tags,
+                &suppressed_tags,
             )?;
         }
         Ok(())
     }
 
-    fn note_entry(doc: &LoroDoc, note_id: &str) -> Result<LoroMap> {
+    pub(crate) fn note_entry(doc: &LoroDoc, note_id: &str) -> Result<LoroMap> {
         match Self::catalog_notes(doc).get(note_id) {
             Some(ValueOrContainer::Container(c)) => {
                 c.into_map().map_err(|_| anyhow!("catalog entry is not a map"))
@@ -383,6 +485,10 @@ impl Core {
     }
 
     pub fn create_note(&self, folder_id: &str) -> Result<String> {
+        self.create_note_with_checklist(folder_id, false)
+    }
+
+    pub(crate) fn create_note_with_checklist(&self, folder_id: &str, is_checklist: bool) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
         self.edit(CATALOG, |doc| {
@@ -391,6 +497,9 @@ impl Core {
             m.insert("updated_at", now)?;
             m.insert("folder", folder_id)?;
             m.insert("pinned", false)?;
+            if is_checklist {
+                m.insert("is_checklist", true)?;
+            }
             Ok(())
         })?;
         Ok(id)
@@ -412,34 +521,53 @@ impl Core {
     }
 
     pub fn delete_note(&self, note_id: &str) -> Result<()> {
-        self.set_note_field(note_id, "deleted_at", now_ms().into())
+        self.set_note_field(note_id, "deleted_at", now_ms().into())?;
+        self.emit(Event::TasksChanged);
+        Ok(())
     }
 
     pub fn restore_note(&self, note_id: &str) -> Result<()> {
-        self.set_note_field(note_id, "deleted_at", LoroValue::Null)
+        self.set_note_field(note_id, "deleted_at", LoroValue::Null)?;
+        self.emit(Event::TasksChanged);
+        Ok(())
     }
 
     /// Permanently removes a note from the trash on every device.
     pub fn purge_note(&self, note_id: &str) -> Result<()> {
-        self.set_note_field(note_id, "purged", true.into())?;
-        self.erase_note_locally(note_id)
-    }
-
-    fn erase_note_locally(&self, note_id: &str) -> Result<()> {
-        let doc_id = note_doc_id(note_id);
-        self.inner.docs.lock().unwrap().remove(&doc_id);
-        let store = self.inner.store.lock().unwrap();
-        let hashes: Vec<String> = store
+        let hashes: Vec<String> = self
+            .inner
+            .store
+            .lock()
+            .unwrap()
             .attachments_all()?
             .into_iter()
             .filter(|a| a.note_id == note_id)
             .map(|a| a.hash)
             .collect();
+        self.set_note_field(note_id, "purged", true.into())?;
+        self.erase_note_locally(note_id, hashes)?;
+        self.emit(Event::TasksChanged);
+        Ok(())
+    }
+
+    fn erase_note_locally(&self, note_id: &str, pre_hashes: Vec<String>) -> Result<()> {
+        let doc_id = note_doc_id(note_id);
+        self.inner.docs.lock().unwrap().remove(&doc_id);
+        let store = self.inner.store.lock().unwrap();
+        let mut hashes = pre_hashes;
+        for a in store.attachments_all()? {
+            if a.note_id == note_id && !hashes.contains(&a.hash) {
+                hashes.push(a.hash);
+            }
+        }
         store.doc_delete(&doc_id)?;
         store.index_remove_note(note_id)?;
         for h in hashes {
             if !store.attachment_referenced(&h)? {
-                self.inner.blobs.remove(&h)?;
+                let _ = store.attachment_text_delete(&h);
+                if !self.vault_references_blob(&h) {
+                    self.inner.blobs.remove(&h)?;
+                }
             }
         }
         Ok(())
@@ -447,7 +575,7 @@ impl Core {
 
     fn purge_old_trash(&self) -> Result<()> {
         let old: Vec<String> = self
-            .list_notes(None, None, true)?
+            .list_notes(None, None, true, None, None)?
             .into_iter()
             .filter(|n| n.deleted_at.is_some_and(|d| now_ms() - d > TRASH_TTL_MS))
             .map(|n| n.id)
@@ -466,10 +594,7 @@ impl Core {
             if t.get(note_id).is_some_and(|&last| now - last < 60_000) {
                 // still bump the local index so sorting feels right
                 drop(t);
-                let store = self.inner.store.lock().unwrap();
-                if let Some(row) = store.list_notes(None, None, false)?.into_iter().find(|n| n.id == note_id) {
-                    store.index_note_meta(note_id, &row.folder_id, row.created_at, now, row.pinned, None)?;
-                }
+                self.inner.store.lock().unwrap().update_note_updated_at(note_id, now)?;
                 return Ok(());
             }
             t.insert(note_id.to_string(), now);
@@ -480,8 +605,26 @@ impl Core {
         Ok(())
     }
 
-    pub fn list_notes(&self, folder: Option<&str>, query: Option<&str>, trash: bool) -> Result<Vec<NoteRow>> {
-        self.inner.store.lock().unwrap().list_notes(folder, query, trash)
+    pub fn list_notes(
+        &self,
+        folder: Option<&str>,
+        query: Option<&str>,
+        trash: bool,
+        include_subfolders: Option<bool>,
+        tag: Option<&str>,
+    ) -> Result<Vec<NoteRow>> {
+        let folder_ids = match folder {
+            None => None,
+            Some(f) if include_subfolders == Some(true) && !f.is_empty() => {
+                Some(self.descendant_folder_ids(f))
+            }
+            Some(f) => Some(vec![f.to_string()]),
+        };
+        self.inner
+            .store
+            .lock()
+            .unwrap()
+            .list_notes(folder_ids.as_deref(), query, trash, tag)
     }
 
     /// Full snapshot of a note for the editor. Creates nothing.
@@ -495,12 +638,56 @@ impl Core {
         Ok(())
     }
 
+    // ------------------------------------------------------------------ tags
+
+    pub fn list_tags(&self) -> Result<Vec<TagCount>> {
+        self.inner.store.lock().unwrap().list_tags()
+    }
+
+    pub fn add_note_tag(&self, id: &str, tag: &str, vault: Option<bool>) -> Result<()> {
+        if vault == Some(true) {
+            return self.vault_add_note_tag(id, tag);
+        }
+        let tag = index::normalize_tag(tag);
+        if tag.is_empty() {
+            bail!("Тег не может быть пустым");
+        }
+        self.edit(CATALOG, |doc| {
+            let entry = Self::note_entry(doc, id)?;
+            if matches!(
+                entry.get("purged"),
+                Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+            ) {
+                bail!("note {id} not found");
+            }
+            let tags = entry.ensure_mergeable_map("tags")?;
+            tags.insert(&tag, true)?;
+            Ok(())
+        })
+    }
+
+    pub fn remove_note_tag(&self, id: &str, tag: &str, vault: Option<bool>) -> Result<()> {
+        if vault == Some(true) {
+            return self.vault_remove_note_tag(id, tag);
+        }
+        let tag = index::normalize_tag(tag);
+        if tag.is_empty() {
+            return Ok(());
+        }
+        self.edit(CATALOG, |doc| {
+            let entry = Self::note_entry(doc, id)?;
+            let tags = entry.ensure_mergeable_map("tags")?;
+            tags.insert(&tag, false)?;
+            Ok(())
+        })
+    }
+
     // ------------------------------------------------------------------ folders
 
     pub fn folders(&self) -> Result<Vec<Folder>> {
         let doc = self.doc(CATALOG)?;
         let LoroValue::Map(m) = doc.get_map("folders").get_deep_value() else { return Ok(vec![]) };
-        let mut out: Vec<Folder> = m
+        let mut by_id: HashMap<String, Folder> = m
             .iter()
             .filter_map(|(id, v)| {
                 let LoroValue::Map(f) = v else { return None };
@@ -511,26 +698,155 @@ impl Core {
                     Some(LoroValue::String(s)) => s.to_string(),
                     _ => String::new(),
                 };
+                let parent_id = match f.get("parent_id") {
+                    Some(LoroValue::String(s)) => s.to_string(),
+                    _ => String::new(),
+                };
                 let created_at = match f.get("created_at") {
                     Some(LoroValue::I64(n)) => *n,
                     _ => 0,
                 };
-                Some(Folder { id: id.to_string(), name, created_at })
+                Some((
+                    id.to_string(),
+                    Folder {
+                        id: id.to_string(),
+                        name,
+                        parent_id,
+                        created_at,
+                    },
+                ))
             })
             .collect();
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+        // Normalize missing/deleted parents to root `""`.
+        let valid_ids: HashSet<String> = by_id.keys().cloned().collect();
+        for f in by_id.values_mut() {
+            if !f.parent_id.is_empty() && (!valid_ids.contains(&f.parent_id) || f.parent_id == f.id) {
+                f.parent_id.clear();
+            }
+        }
+
+        // Deterministically break any CRDT-merged parent cycles in sorted ID order.
+        let mut sorted_ids: Vec<String> = by_id.keys().cloned().collect();
+        sorted_ids.sort();
+        for start in &sorted_ids {
+            let mut visited = HashSet::new();
+            let mut cur = start.clone();
+            loop {
+                visited.insert(cur.clone());
+                let next = by_id.get(&cur).map(|f| f.parent_id.clone()).unwrap_or_default();
+                if next.is_empty() {
+                    break;
+                }
+                if visited.contains(&next) {
+                    if let Some(f) = by_id.get_mut(&cur) {
+                        f.parent_id.clear();
+                    }
+                    break;
+                }
+                cur = next;
+            }
+        }
+
+        let mut out: Vec<Folder> = by_id.into_values().collect();
+        out.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(out)
     }
 
-    pub fn create_folder(&self, name: &str) -> Result<String> {
+    pub fn descendant_folder_ids(&self, folder_id: &str) -> Vec<String> {
+        if folder_id.is_empty() {
+            return vec![String::new()];
+        }
+        let all = self.folders().unwrap_or_default();
+        let mut out = vec![folder_id.to_string()];
+        let mut seen: HashSet<String> = out.iter().cloned().collect();
+        let mut idx = 0;
+        while idx < out.len() {
+            let cur = out[idx].clone();
+            idx += 1;
+            for f in &all {
+                if f.parent_id == cur && seen.insert(f.id.clone()) {
+                    out.push(f.id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
+        let parent = parent_id.unwrap_or("").trim();
         let id = uuid::Uuid::new_v4().to_string();
         self.edit(CATALOG, |doc| {
+            if !parent.is_empty() {
+                let p = Self::folder_entry(doc, parent)?;
+                if matches!(
+                    p.get("deleted"),
+                    Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+                ) {
+                    bail!("parent folder not found");
+                }
+            }
             let f = doc.get_map("folders").insert_container(&id, LoroMap::new())?;
             f.insert("name", name)?;
+            f.insert("parent_id", parent)?;
             f.insert("created_at", now_ms())?;
             Ok(())
         })?;
         Ok(id)
+    }
+
+    pub fn move_folder(&self, id: &str, parent_id: &str) -> Result<()> {
+        let parent = parent_id.trim();
+        if parent == id {
+            bail!("cannot move folder into itself");
+        }
+        self.edit(CATALOG, |doc| {
+            let entry = Self::folder_entry(doc, id)?;
+            if matches!(
+                entry.get("deleted"),
+                Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+            ) {
+                bail!("folder not found");
+            }
+            if !parent.is_empty() {
+                let target = Self::folder_entry(doc, parent)?;
+                if matches!(
+                    target.get("deleted"),
+                    Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+                ) {
+                    bail!("target parent folder not found");
+                }
+                // Cycle check: walk ancestors of `parent` to ensure `id` is not an ancestor.
+                let mut cur = parent.to_string();
+                let mut seen = HashSet::new();
+                while !cur.is_empty() {
+                    if cur == id {
+                        bail!("cannot move folder into its own descendant");
+                    }
+                    if !seen.insert(cur.clone()) {
+                        break;
+                    }
+                    let Ok(node) = Self::folder_entry(doc, &cur) else { break };
+                    if matches!(
+                        node.get("deleted"),
+                        Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+                    ) {
+                        break;
+                    }
+                    cur = match node.get("parent_id") {
+                        Some(ValueOrContainer::Value(LoroValue::String(s))) => s.to_string(),
+                        _ => String::new(),
+                    };
+                }
+            }
+            entry.insert("parent_id", parent)?;
+            Ok(())
+        })
     }
 
     fn folder_entry(doc: &LoroDoc, id: &str) -> Result<LoroMap> {
@@ -547,22 +863,37 @@ impl Core {
         })
     }
 
-    /// Deletes a folder; its notes move to "All notes".
+    /// Deletes a folder; its direct notes and child folders move to its parent folder (or root).
     pub fn delete_folder(&self, id: &str) -> Result<()> {
-        let notes: Vec<String> = self
-            .inner
-            .store
-            .lock()
-            .unwrap()
-            .list_notes(Some(id), None, false)?
+        let notes: Vec<String> = {
+            let store = self.inner.store.lock().unwrap();
+            let f = vec![id.to_string()];
+            store
+                .list_notes(Some(&f), None, false, None)?
+                .into_iter()
+                .chain(store.list_notes(Some(&f), None, true, None)?)
+                .map(|n| n.id)
+                .collect()
+        };
+        let all_folders = self.folders()?;
+        let target_parent = all_folders
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| f.parent_id.clone())
+            .unwrap_or_default();
+        let child_folders: Vec<String> = all_folders
             .into_iter()
-            .chain(self.inner.store.lock().unwrap().list_notes(Some(id), None, true)?)
-            .map(|n| n.id)
+            .filter(|f| f.parent_id == id && f.id != id)
+            .map(|f| f.id)
             .collect();
+
         self.edit(CATALOG, |doc| {
             Self::folder_entry(doc, id)?.insert("deleted", true)?;
+            for cf in &child_folders {
+                Self::folder_entry(doc, cf)?.insert("parent_id", target_parent.as_str())?;
+            }
             for n in &notes {
-                Self::note_entry(doc, n)?.insert("folder", "")?;
+                Self::note_entry(doc, n)?.insert("folder", target_parent.as_str())?;
             }
             Ok(())
         })
@@ -681,7 +1012,7 @@ impl Core {
         sync.join(code).await
     }
 
-    // ------------------------------------------------------------------ attachments
+    // ------------------------------------------------------------------ attachments & PDF
 
     pub fn add_attachment(&self, plain: &[u8]) -> Result<BlobRef> {
         self.inner.blobs.put(plain)
@@ -703,6 +1034,29 @@ impl Core {
     pub fn export_attachment(&self, hash: &str, key: &str, name: &str) -> Result<PathBuf> {
         let dir = std::env::temp_dir().join("notes-p2p-open");
         self.inner.blobs.export_to(hash, key, &dir, name)
+    }
+
+    pub fn pdf_text_preview(&self, hash: &str) -> Result<Option<String>> {
+        if let Some(cached) = self.inner.store.lock().unwrap().attachment_text_get(hash)? {
+            return Ok(Some(cached));
+        }
+        let refs = self.inner.store.lock().unwrap().notes_with_attachment(hash)?;
+        let Some(first) = refs.first() else {
+            return Ok(None);
+        };
+        if !self.inner.blobs.has(hash) {
+            return Ok(None);
+        }
+        let plain = self.inner.blobs.get(hash, &first.key)?;
+        let text = pdf::extract_text(&plain);
+        {
+            let store = self.inner.store.lock().unwrap();
+            store.attachment_text_set(hash, &text)?;
+            for r in &refs {
+                store.rebuild_note_fts(&r.note_id)?;
+            }
+        }
+        Ok(Some(text))
     }
 
     /// Asks peers for a blob regardless of its size.
@@ -734,6 +1088,37 @@ impl Core {
     pub(crate) fn blob_arrived(&self, hash: &str) {
         self.inner.wanted_blobs.lock().unwrap().remove(hash);
         self.emit(Event::BlobReady { hash: hash.to_string() });
+
+        let refs = self
+            .inner
+            .store
+            .lock()
+            .unwrap()
+            .notes_with_attachment(hash)
+            .unwrap_or_default();
+        if let Some(pdf_att) = refs.iter().find(|a| store::is_pdf_attachment(&a.mime, &a.name)) {
+            let cached = self
+                .inner
+                .store
+                .lock()
+                .unwrap()
+                .attachment_text_get(hash)
+                .ok()
+                .flatten();
+            if cached.is_none() {
+                if let Ok(plain) = self.inner.blobs.get(hash, &pdf_att.key) {
+                    let text = pdf::extract_text(&plain);
+                    let store = self.inner.store.lock().unwrap();
+                    if store.attachment_text_set(hash, &text).is_ok() {
+                        for r in &refs {
+                            let _ = store.rebuild_note_fts(&r.note_id);
+                        }
+                        drop(store);
+                        self.emit(Event::NotesChanged);
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn request_missing_blobs(&self) {
@@ -751,6 +1136,7 @@ fn validate_doc_id(id: &str) -> Result<()> {
     let ok = id == CATALOG
         || id == GROUP
         || id == VAULT_DOC
+        || id == TASKS_DOC
         || id
             .strip_prefix(NOTE_PREFIX)
             .or_else(|| id.strip_prefix(vault::VNOTE_PREFIX))
@@ -765,4 +1151,331 @@ fn validate_doc_id(id: &str) -> Result<()> {
 /// Decodes a stored version vector.
 pub(crate) fn decode_vv(bytes: &[u8]) -> Option<VersionVector> {
     VersionVector::decode(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::KdfParams;
+    use loro::{LoroList, LoroText};
+
+    fn test_core(dir: &std::path::Path) -> Core {
+        Core::open(&Config {
+            data_dir: dir.to_path_buf(),
+            device_name: "Test".into(),
+            public_network: false,
+            db_key: None,
+        })
+        .unwrap()
+    }
+
+    fn write_note(core: &Core, id: &str, build: impl FnOnce(&LoroDoc, &LoroList)) {
+        let doc = LoroDoc::new();
+        let root = doc.get_map("doc");
+        root.insert("nodeName", "doc").unwrap();
+        root.insert_container("attributes", LoroMap::new()).unwrap();
+        let children = root.insert_container("children", LoroList::new()).unwrap();
+        build(&doc, &children);
+        doc.commit();
+        core.push_note_update(id, &doc.export(ExportMode::Snapshot).unwrap()).unwrap();
+    }
+
+    fn push_paragraph(children: &LoroList, text: &str) {
+        let p = children.push_container(LoroMap::new()).unwrap();
+        p.insert("nodeName", "paragraph").unwrap();
+        p.insert_container("attributes", LoroMap::new()).unwrap();
+        let c = p.insert_container("children", LoroList::new()).unwrap();
+        c.push_container(LoroText::new()).unwrap().insert(0, text).unwrap();
+    }
+
+    fn push_attachment(children: &LoroList, r: &BlobRef, name: &str, mime: &str) {
+        let att = children.push_container(LoroMap::new()).unwrap();
+        att.insert("nodeName", "attachment").unwrap();
+        let attrs = att.insert_container("attributes", LoroMap::new()).unwrap();
+        attrs.insert("hash", r.hash.as_str()).unwrap();
+        attrs.insert("key", r.key.as_str()).unwrap();
+        attrs.insert("name", name).unwrap();
+        attrs.insert("mime", mime).unwrap();
+        attrs.insert("size", r.size as i64).unwrap();
+        att.insert_container("children", LoroList::new()).unwrap();
+    }
+
+    #[test]
+    fn nested_folders_cycles_and_subfolders() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+
+        assert!(core.create_folder("Bad", Some("nonexistent")).is_err());
+
+        let root_f = core.create_folder("Work", None).unwrap();
+        let child_f = core.create_folder("Projects", Some(&root_f)).unwrap();
+        let grand_f = core.create_folder("Rust", Some(&child_f)).unwrap();
+
+        // Cycle prevention
+        assert!(core.move_folder(&root_f, &root_f).is_err());
+        assert!(core.move_folder(&root_f, &grand_f).is_err());
+
+        let n1 = core.create_note(&root_f).unwrap();
+        let n2 = core.create_note(&grand_f).unwrap();
+        write_note(&core, &n1, |_, ch| push_paragraph(ch, "Top"));
+        write_note(&core, &n2, |_, ch| push_paragraph(ch, "Deep"));
+
+        assert_eq!(core.list_notes(Some(&root_f), None, false, None, None).unwrap().len(), 1);
+        assert_eq!(core.list_notes(Some(&root_f), None, false, Some(true), None).unwrap().len(), 2);
+        assert_eq!(core.descendant_folder_ids(&root_f).len(), 3);
+
+        // Deleting Projects moves child folder Rust & its direct notes up to Work
+        let n_mid = core.create_note(&child_f).unwrap();
+        write_note(&core, &n_mid, |_, ch| push_paragraph(ch, "Mid"));
+        core.delete_folder(&child_f).unwrap();
+        let folders = core.folders().unwrap();
+        let rust = folders.iter().find(|f| f.id == grand_f).unwrap();
+        assert_eq!(rust.parent_id, root_f);
+        assert_eq!(core.list_notes(Some(&root_f), None, false, Some(false), None).unwrap().len(), 2);
+
+        // Simulate CRDT cycle A -> B -> A directly in catalog
+        let a = core.create_folder("A", None).unwrap();
+        let b = core.create_folder("B", Some(&a)).unwrap();
+        core.edit(CATALOG, |doc| {
+            Core::folder_entry(doc, &a)?.insert("parent_id", b.as_str())?;
+            Ok(())
+        })
+        .unwrap();
+        let resolved = core.folders().unwrap();
+        let fa = resolved.iter().find(|f| f.id == a).unwrap();
+        let fb = resolved.iter().find(|f| f.id == b).unwrap();
+        // Cycle must be broken: exactly one root (`parent_id == ""`), the other its child
+        assert_ne!(fa.parent_id.is_empty(), fb.parent_id.is_empty());
+        let root_cycle = if fa.parent_id.is_empty() { &a } else { &b };
+        assert_eq!(core.descendant_folder_ids(root_cycle).len(), 2);
+    }
+
+    #[test]
+    fn tags_regular_inline_and_vault_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+
+        let n1 = core.create_note("").unwrap();
+        write_note(&core, &n1, |_, ch| {
+            push_paragraph(ch, "Plan #Roadmap and #123 and https://a.b/#skip");
+        });
+        core.add_note_tag(&n1, "  #Urgent ", None).unwrap();
+
+        let n2 = core.create_note("").unwrap();
+        write_note(&core, &n2, |_, ch| push_paragraph(ch, "Deleted #roadmap"));
+        core.delete_note(&n2).unwrap();
+
+        let tags = core.list_tags().unwrap();
+        assert_eq!(
+            tags,
+            vec![
+                TagCount { tag: "roadmap".into(), count: 1 },
+                TagCount { tag: "urgent".into(), count: 1 },
+            ]
+        );
+        let filtered = core.list_notes(None, None, false, None, Some("#ROADMAP")).unwrap();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].tags, vec!["roadmap", "urgent"]);
+
+        core.remove_note_tag(&n1, "urgent", None).unwrap();
+        assert_eq!(core.list_notes(None, None, false, None, None).unwrap()[0].tags, vec!["roadmap"]);
+
+        // Vault tags never touch SQLite note_tags
+        core.vault_create_with("correct horse battery", KdfParams::TEST).unwrap();
+        let vn = core.vault_create_note().unwrap();
+        core.add_note_tag(&vn, "#SecretTag", Some(true)).unwrap();
+        let vrows = core.vault_list(None, false).unwrap();
+        assert_eq!(vrows[0].tags, vec!["secrettag"]);
+        assert!(core.list_tags().unwrap().iter().all(|t| t.tag != "secrettag"));
+        core.remove_note_tag(&vn, "secrettag", Some(true)).unwrap();
+        assert!(core.vault_list(None, false).unwrap()[0].tags.is_empty());
+    }
+
+    #[test]
+    fn pdf_indexing_thumbnails_search_and_vault_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+
+        let pdf_bytes = b"%PDF-1.4\n1 0 obj << /Length 99 >> stream\nBT (Contract for QuantumWidget renewal in December) Tj ET\nendstream endobj\n";
+        let pdf_blob = core.add_attachment(pdf_bytes).unwrap();
+        let img_blob = core.add_attachment(b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let n = core.create_note("").unwrap();
+        write_note(&core, &n, |_, ch| {
+            push_paragraph(ch, "Vendor docs");
+            push_attachment(ch, &img_blob, "photo.png", "image/png");
+            push_attachment(ch, &pdf_blob, "contract.pdf", "application/pdf");
+        });
+
+        let rows = core.list_notes(None, Some("QuantumWidget"), false, None, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].has_pdf);
+        assert_eq!(rows[0].thumb_hash.as_deref(), Some(img_blob.hash.as_str()));
+        assert_eq!(rows[0].thumb_mime.as_deref(), Some("image/png"));
+        let pm = rows[0].pdf_match.as_ref().expect("expected pdf_match");
+        assert_eq!(pm.name, "contract.pdf");
+        assert!(pm.excerpt.contains("QuantumWidget"), "excerpt: {}", pm.excerpt);
+        assert!(core.pdf_text_preview(&pdf_blob.hash).unwrap().unwrap().contains("QuantumWidget"));
+
+        // Vault PDFs are never indexed in SQLite
+        core.vault_create_with("correct horse battery", KdfParams::TEST).unwrap();
+        let vpdf = core.add_attachment(b"%PDF-1.4\n1 0 obj << /Length 50 >> stream\nBT (TopSecretVaultPhrase) Tj ET\nendstream endobj\n").unwrap();
+        let vn = core.vault_create_note().unwrap();
+        let vdoc = LoroDoc::new();
+        vdoc.import(&core.vault_note_snapshot(&vn).unwrap()).unwrap();
+        let before = vdoc.oplog_vv();
+        let root = vdoc.get_map("doc");
+        root.insert("nodeName", "doc").unwrap();
+        let ch = root.insert_container("children", LoroList::new()).unwrap();
+        push_paragraph(&ch, "Vault PDF");
+        push_attachment(&ch, &vpdf, "secret.pdf", "application/pdf");
+        vdoc.commit();
+        core.vault_push_update(&vn, &vdoc.export(ExportMode::updates(&before)).unwrap()).unwrap();
+
+        let vrows = core.vault_list(None, false).unwrap();
+        assert!(vrows[0].has_pdf);
+        assert!(core.pdf_text_preview(&vpdf.hash).unwrap().is_none());
+        assert!(core.list_notes(None, Some("TopSecretVaultPhrase"), false, None, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn move_note_to_vault_preserves_blobs_and_purges_regular_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+
+        let blob = core.add_attachment(b"image payload bytes").unwrap();
+        let n = core.create_note("").unwrap();
+        write_note(&core, &n, |_, ch| {
+            push_paragraph(ch, "Private note #secret");
+            push_attachment(ch, &blob, "pic.png", "image/png");
+        });
+        core.pin_note(&n, true).unwrap();
+        core.add_note_tag(&n, "finance", None).unwrap();
+
+        // Fails while vault doesn't exist / is locked
+        assert!(core.move_note_to_vault(&n).is_err());
+        core.vault_create_with("correct horse battery", KdfParams::TEST).unwrap();
+        core.vault_lock();
+        assert!(core.move_note_to_vault(&n).is_err());
+
+        core.vault_unlock("correct horse battery").unwrap();
+        let vid = core.move_note_to_vault(&n).unwrap();
+
+        // Original regular note is purged
+        assert!(core.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(core.list_notes(None, None, true, None, None).unwrap().is_empty());
+        assert!(core.list_tags().unwrap().is_empty());
+
+        // Vault note has content, pinned, tags, and blob is still readable!
+        let vrows = core.vault_list(None, false).unwrap();
+        assert_eq!(vrows.len(), 1);
+        assert_eq!(vrows[0].id, vid);
+        assert!(vrows[0].pinned);
+        assert_eq!(vrows[0].tags, vec!["finance", "secret"]);
+        assert_eq!(vrows[0].thumb_hash.as_deref(), Some(blob.hash.as_str()));
+        assert_eq!(core.read_attachment(&blob.hash, &blob.key).unwrap(), b"image payload bytes");
+    }
+
+    #[test]
+    fn quick_tasks_crud_sorting_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+        let mut rx = core.subscribe();
+
+        let t_undated = core.create_quick_task("Undated task", None).unwrap();
+        let t_later = core.create_quick_task("Later task", Some("2026-12-20")).unwrap();
+        let t_today = core.create_quick_task("Today task", Some("2026-12-15")).unwrap();
+        let t_done = core.create_quick_task("Done task", Some("2026-12-10")).unwrap();
+        core.update_quick_task(&t_done, None, None, None, Some(true)).unwrap();
+
+        assert!(matches!(rx.try_recv(), Ok(Event::TasksChanged)));
+
+        let list = core.list_quick_tasks().unwrap();
+        let texts: Vec<&str> = list.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, vec!["Today task", "Later task", "Undated task", "Done task"]);
+
+        // Clear today completed (2026-12-10 <= 2026-12-15)
+        assert_eq!(core.clear_completed_quick_tasks("today", "2026-12-15").unwrap(), 1);
+        assert_eq!(core.list_quick_tasks().unwrap().len(), 3);
+
+        // Update + clear_due + clear upcoming
+        core.update_quick_task(&t_later, Some("Moved"), None, Some(true), Some(true)).unwrap();
+        assert_eq!(core.list_quick_tasks().unwrap().iter().find(|t| t.id == t_later).unwrap().due, None);
+        assert_eq!(core.clear_completed_quick_tasks("upcoming", "2026-12-15").unwrap(), 0);
+        assert_eq!(core.clear_completed_quick_tasks("quick", "2026-12-15").unwrap(), 1);
+
+        core.delete_quick_task(&t_undated).unwrap();
+        assert_eq!(core.list_quick_tasks().unwrap().into_iter().map(|t| t.id).collect::<Vec<_>>(), vec![t_today]);
+    }
+
+    #[test]
+    fn note_checklists_loro_mutations_and_ordering() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+        let mut rx = core.subscribe();
+
+        let list_id = core.create_note_list("Groceries", None).unwrap();
+        assert_eq!(core.list_note_checklists().unwrap().len(), 1);
+
+        core.add_note_check_item(&list_id, "Milk", Some("2026-12-15")).unwrap();
+        core.add_note_check_item(&list_id, "Bread", None).unwrap();
+
+        // Drain events and check NoteUpdated + NotesChanged + TasksChanged fired on toggle
+        while rx.try_recv().is_ok() {}
+        core.toggle_note_check_item(&list_id, 0).unwrap();
+        let mut saw_note_upd = false;
+        let mut saw_notes_chg = false;
+        let mut saw_tasks_chg = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                Event::NoteUpdated { id, .. } if id == list_id => saw_note_upd = true,
+                Event::NotesChanged => saw_notes_chg = true,
+                Event::TasksChanged => saw_tasks_chg = true,
+                _ => {}
+            }
+        }
+        assert!(saw_note_upd && saw_notes_chg && saw_tasks_chg);
+
+        core.set_note_check_due(&list_id, 1, Some("2026-12-18")).unwrap();
+        let lists = core.list_note_checklists().unwrap();
+        assert_eq!(lists[0].note_title, "Groceries");
+        assert!(lists[0].items[0].checked);
+        assert_eq!(lists[0].items[1].due.as_deref(), Some("2026-12-18"));
+
+        assert_eq!(core.clear_note_completed_items(&list_id).unwrap(), 1);
+        let lists = core.list_note_checklists().unwrap();
+        assert_eq!(lists[0].items.len(), 1);
+        assert_eq!(lists[0].items[0].text, "Bread");
+
+        // Complete all items in list_id; create second list with open item -> second list must appear first
+        core.toggle_note_check_item(&list_id, 0).unwrap();
+        let list2 = core.create_note_list("Errands", None).unwrap();
+        core.add_note_check_item(&list2, "Call bank", None).unwrap();
+        let ordered = core.list_note_checklists().unwrap();
+        assert_eq!(ordered.iter().map(|l| l.note_title.as_str()).collect::<Vec<_>>(), vec!["Errands", "Groceries"]);
+    }
+
+    #[test]
+    fn removing_inline_tag_suppresses_it_until_readded() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+        let n = core.create_note("").unwrap();
+        write_note(&core, &n, |_, ch| {
+            push_paragraph(ch, "Note with #inline tag");
+        });
+
+        assert_eq!(core.list_tags().unwrap().len(), 1);
+        assert_eq!(core.list_notes(None, None, false, None, Some("inline")).unwrap().len(), 1);
+
+        // Removing an inline-only tag suppresses it in index & list_tags
+        core.remove_note_tag(&n, "inline", None).unwrap();
+        assert!(core.list_tags().unwrap().is_empty());
+        assert!(core.list_notes(None, None, false, None, Some("inline")).unwrap().is_empty());
+        assert!(core.list_notes(None, None, false, None, None).unwrap()[0].tags.is_empty());
+
+        // Re-adding restores it
+        core.add_note_tag(&n, "inline", None).unwrap();
+        assert_eq!(core.list_tags().unwrap().len(), 1);
+        assert_eq!(core.list_notes(None, None, false, None, Some("inline")).unwrap().len(), 1);
+    }
 }

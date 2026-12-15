@@ -75,14 +75,14 @@ fn create_lock_unlock_and_reopen() {
         assert!(!c.vault_status().exists);
         assert!(c.vault_create_with("short", KdfParams::TEST).is_err());
         let words = c.vault_create_with(PW, KdfParams::TEST).unwrap();
-        assert_eq!(words.split(' ').count(), 24);
+        assert_eq!(words.split(' ').count(), 12);
         assert!(c.vault_status().unlocked);
         id = c.vault_create_note().unwrap();
         edit_vault_note(&c, &id, &["Почта", "пароль от ящика"]);
         assert_eq!(titles(&c), vec!["Почта"]);
         // vault notes stay out of the normal list and search
-        assert!(c.list_notes(None, None, false).unwrap().is_empty());
-        assert!(c.list_notes(None, Some("ящика"), false).unwrap().is_empty());
+        assert!(c.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(c.list_notes(None, Some("ящика"), false, None, None).unwrap().is_empty());
         assert_eq!(c.vault_list(Some("ЯЩИК"), false).unwrap().len(), 1);
         c.vault_lock();
         assert!(c.vault_list(None, false).is_err());
@@ -233,7 +233,7 @@ fn backup_restores_on_a_clean_device() {
     let b = open(dir.path(), "b", Some([2u8; 32]));
     assert!(b.restore_backup(&path, "wrong password").is_err());
     b.restore_backup(&path, PW).unwrap();
-    assert_eq!(b.list_notes(None, None, false).unwrap()[0].title, "Договор");
+    assert_eq!(b.list_notes(None, None, false, None, None).unwrap()[0].title, "Договор");
     assert_eq!(b.read_attachment(&blob.hash, &blob.key).unwrap(), b"PDF bytes");
     b.vault_unlock(PW).unwrap();
     assert_eq!(titles(&b), vec!["Паспорт"]);

@@ -4,7 +4,8 @@ mod platform;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use notes_core::{
-    backup::BackupStats, bitwarden::ImportStats, Config, Core, Device, Event, Folder, NoteRow, VaultStatus,
+    backup::BackupStats, bitwarden::ImportStats, Config, Core, Device, Event, Folder,
+    NoteChecklist, NoteRow, QuickTask, TagCount, VaultStatus,
 };
 use serde::Serialize;
 use tauri::{
@@ -81,8 +82,23 @@ fn app_info(s: State<'_, AppState>) -> AppInfo {
 }
 
 #[tauri::command]
-fn list_notes(s: State<'_, AppState>, folder: Option<String>, query: Option<String>, trash: bool) -> R<Vec<NoteRow>> {
-    s.core.list_notes(folder.as_deref(), query.as_deref(), trash).map_err(err)
+fn list_notes(
+    s: State<'_, AppState>,
+    folder: Option<String>,
+    query: Option<String>,
+    trash: bool,
+    include_subfolders: Option<bool>,
+    tag: Option<String>,
+) -> R<Vec<NoteRow>> {
+    s.core
+        .list_notes(
+            folder.as_deref(),
+            query.as_deref(),
+            trash,
+            include_subfolders,
+            tag.as_deref(),
+        )
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -132,8 +148,103 @@ fn purge_note(s: State<'_, AppState>, id: String) -> R<()> {
 }
 
 #[tauri::command]
-fn create_folder(s: State<'_, AppState>, name: String) -> R<String> {
-    s.core.create_folder(name.trim()).map_err(err)
+fn create_folder(s: State<'_, AppState>, name: String, parent_id: Option<String>) -> R<String> {
+    s.core.create_folder(name.trim(), parent_id.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+fn move_folder(s: State<'_, AppState>, id: String, parent_id: String) -> R<()> {
+    s.core.move_folder(&id, &parent_id).map_err(err)
+}
+
+#[tauri::command]
+fn list_tags(s: State<'_, AppState>) -> R<Vec<TagCount>> {
+    s.core.list_tags().map_err(err)
+}
+
+#[tauri::command]
+fn add_note_tag(s: State<'_, AppState>, id: String, tag: String, vault: Option<bool>) -> R<()> {
+    s.core.add_note_tag(&id, &tag, vault).map_err(err)
+}
+
+#[tauri::command]
+fn remove_note_tag(s: State<'_, AppState>, id: String, tag: String, vault: Option<bool>) -> R<()> {
+    s.core.remove_note_tag(&id, &tag, vault).map_err(err)
+}
+
+#[tauri::command]
+fn move_note_to_vault(s: State<'_, AppState>, id: String) -> R<String> {
+    s.core.move_note_to_vault(&id).map_err(err)
+}
+
+#[tauri::command]
+fn list_quick_tasks(s: State<'_, AppState>) -> R<Vec<QuickTask>> {
+    s.core.list_quick_tasks().map_err(err)
+}
+
+#[tauri::command]
+fn create_quick_task(s: State<'_, AppState>, text: String, due: Option<String>) -> R<String> {
+    s.core.create_quick_task(&text, due.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+fn update_quick_task(
+    s: State<'_, AppState>,
+    id: String,
+    text: Option<String>,
+    due: Option<String>,
+    clear_due: Option<bool>,
+    done: Option<bool>,
+) -> R<()> {
+    s.core
+        .update_quick_task(&id, text.as_deref(), due.as_deref(), clear_due, done)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn delete_quick_task(s: State<'_, AppState>, id: String) -> R<()> {
+    s.core.delete_quick_task(&id).map_err(err)
+}
+
+#[tauri::command]
+fn clear_completed_quick_tasks(s: State<'_, AppState>, scope: String, today: String) -> R<usize> {
+    s.core.clear_completed_quick_tasks(&scope, &today).map_err(err)
+}
+
+#[tauri::command]
+fn list_note_checklists(s: State<'_, AppState>) -> R<Vec<NoteChecklist>> {
+    s.core.list_note_checklists().map_err(err)
+}
+
+#[tauri::command]
+fn toggle_note_check_item(s: State<'_, AppState>, note_id: String, item_idx: usize) -> R<()> {
+    s.core.toggle_note_check_item(&note_id, item_idx).map_err(err)
+}
+
+#[tauri::command]
+fn set_note_check_due(s: State<'_, AppState>, note_id: String, item_idx: usize, due: Option<String>) -> R<()> {
+    s.core.set_note_check_due(&note_id, item_idx, due.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+fn add_note_check_item(s: State<'_, AppState>, note_id: String, text: String, due: Option<String>) -> R<()> {
+    s.core.add_note_check_item(&note_id, &text, due.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+fn clear_note_completed_items(s: State<'_, AppState>, note_id: String) -> R<usize> {
+    s.core.clear_note_completed_items(&note_id).map_err(err)
+}
+
+#[tauri::command]
+fn create_note_list(s: State<'_, AppState>, title: String, folder: Option<String>) -> R<String> {
+    s.core.create_note_list(&title, folder.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+async fn pdf_text_preview(s: State<'_, AppState>, hash: String) -> R<Option<String>> {
+    let core = s.core.clone();
+    blocking(move || core.pdf_text_preview(&hash).map_err(err)).await
 }
 
 #[tauri::command]
@@ -232,11 +343,23 @@ fn vault_status(s: State<'_, AppState>) -> VaultStatus {
 }
 
 #[tauri::command]
-async fn vault_create(app: tauri::AppHandle, s: State<'_, AppState>, password: String) -> R<String> {
+async fn vault_create(app: tauri::AppHandle, s: State<'_, AppState>, password: String, words: Option<u8>) -> R<String> {
     let core = s.core.clone();
-    let words = blocking(move || core.vault_create(&password).map_err(err)).await?;
+    let word_count = words.unwrap_or(12);
+    let words = blocking(move || {
+        core.vault_create_with_words(&password, notes_core::crypto::KdfParams::DEFAULT, word_count)
+            .map_err(err)
+    })
+    .await?;
     opened(&app);
     Ok(words)
+}
+
+#[tauri::command]
+async fn vault_regenerate_recovery(s: State<'_, AppState>, password: String, words: Option<u8>) -> R<String> {
+    let core = s.core.clone();
+    let word_count = words.unwrap_or(12);
+    blocking(move || core.vault_regenerate_recovery(&password, word_count).map_err(err)).await
 }
 
 #[tauri::command]
@@ -353,6 +476,11 @@ async fn copy_secret(app: tauri::AppHandle, s: State<'_, AppState>, text: String
     blocking(move || platform::copy_secret(&app, text)).await
 }
 
+#[tauri::command]
+async fn set_screen_protected(app: tauri::AppHandle, on: bool) -> R<()> {
+    blocking(move || platform::set_secure(&app, on)).await
+}
+
 // ------------------------------------------------------------------------------ files, backups
 
 #[tauri::command]
@@ -456,6 +584,35 @@ async fn set_backup_dir(app: tauri::AppHandle, s: State<'_, AppState>, clear: bo
     .await
 }
 
+#[tauri::command]
+async fn scan_qr(app: tauri::AppHandle) -> R<Option<String>> {
+    blocking(move || platform::scan_qr(&app)).await
+}
+
+#[tauri::command]
+async fn save_text_file(
+    app: tauri::AppHandle,
+    name: String,
+    content: String,
+    mime: Option<String>,
+) -> R<Option<String>> {
+    blocking(move || {
+        let dir = app.path().app_cache_dir().map_err(err)?;
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let safe_name = std::path::Path::new(&name)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "export.html".to_string());
+        let tmp = dir.join(format!("save-{}-{safe_name}", notes_core::now_ms()));
+        std::fs::write(&tmp, content.as_bytes()).map_err(err)?;
+        let r = platform::save_file_with_mime(&app, &tmp, &safe_name, mime.as_deref().unwrap_or("text/html"));
+        let _ = std::fs::remove_file(&tmp);
+        r
+    })
+    .await
+}
+
 const AUTO_BACKUP_EVERY_MS: i64 = 7 * 24 * 3600 * 1000;
 
 /// Weekly backup into the chosen folder (desktop). Needs a vault, not an open one.
@@ -484,6 +641,7 @@ enum UiEvent {
     VaultNoteUpdated { id: String, data: String },
     VaultChanged,
     VaultLocked,
+    TasksChanged,
 }
 
 fn default_device_name() -> String {
@@ -553,6 +711,7 @@ pub fn run() {
                             let _ = platform::set_secure(&handle, false);
                             UiEvent::VaultLocked
                         }
+                        Event::TasksChanged => UiEvent::TasksChanged,
                     };
                     let _ = handle.emit("core-event", ui);
                 }
@@ -588,8 +747,25 @@ pub fn run() {
             restore_note,
             purge_note,
             create_folder,
+            move_folder,
             rename_folder,
             delete_folder,
+            list_tags,
+            add_note_tag,
+            remove_note_tag,
+            move_note_to_vault,
+            list_quick_tasks,
+            create_quick_task,
+            update_quick_task,
+            delete_quick_task,
+            clear_completed_quick_tasks,
+            list_note_checklists,
+            toggle_note_check_item,
+            set_note_check_due,
+            add_note_check_item,
+            clear_note_completed_items,
+            create_note_list,
+            pdf_text_preview,
             devices,
             rename_device,
             remove_device,
@@ -602,6 +778,7 @@ pub fn run() {
             open_attachment,
             vault_status,
             vault_create,
+            vault_regenerate_recovery,
             vault_unlock,
             vault_unlock_recovery,
             vault_change_password,
@@ -621,6 +798,7 @@ pub fn run() {
             bio_unlock,
             bio_disable,
             copy_secret,
+            set_screen_protected,
             pick_file,
             delete_picked,
             import_bitwarden,
@@ -628,6 +806,8 @@ pub fn run() {
             backup_now,
             backup_settings,
             set_backup_dir,
+            scan_qr,
+            save_text_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { formatDate, formatSize } from "./i18n";
+
+export { formatDate, formatSize };
+
+export type PdfMatch = { name: string; excerpt: string };
 
 export type NoteRow = {
   id: string;
@@ -11,9 +16,41 @@ export type NoteRow = {
   pinned: boolean;
   deleted_at: number | null;
   has_attachments: boolean;
+  has_pdf: boolean;
+  tags: string[];
+  thumb_hash: string | null;
+  thumb_key: string | null;
+  thumb_mime: string | null;
+  pdf_match: PdfMatch | null;
 };
 
-export type Folder = { id: string; name: string; created_at: number };
+export type Folder = { id: string; name: string; parent_id: string; created_at: number };
+
+export type TagCount = { tag: string; count: number };
+
+export type QuickTask = {
+  id: string;
+  text: string;
+  due: string | null;
+  done: boolean;
+  created_at: number;
+  updated_at: number;
+};
+
+export type NoteCheckItem = {
+  item_idx: number;
+  text: string;
+  checked: boolean;
+  due: string | null;
+};
+
+export type NoteChecklist = {
+  note_id: string;
+  note_title: string;
+  folder_id: string;
+  updated_at: number;
+  items: NoteCheckItem[];
+};
 
 export type Device = {
   id: string;
@@ -48,6 +85,7 @@ export type BackupSettings = { dir: string | null; last: number | null; auto_sup
 export type CoreEvent =
   | { type: "note_updated"; id: string; data: string }
   | { type: "notes_changed" }
+  | { type: "tasks_changed" }
   | { type: "devices_changed" }
   | { type: "blob_ready"; hash: string }
   | { type: "vault_note_updated"; id: string; data: string }
@@ -85,8 +123,13 @@ const binary = (data: Uint8Array) => (RAW_IPC ? data : { b64: bytesToB64(data) }
 
 export const api = {
   info: () => invoke<AppInfo>("app_info"),
-  listNotes: (folder: string | null, query: string | null, trash = false) =>
-    invoke<NoteRow[]>("list_notes", { folder, query, trash }),
+  listNotes: (
+    folder: string | null,
+    query: string | null,
+    trash = false,
+    includeSubfolders = true,
+    tag: string | null = null,
+  ) => invoke<NoteRow[]>("list_notes", { folder, query, trash, includeSubfolders, tag }),
   listFolders: () => invoke<Folder[]>("list_folders"),
   createNote: (folder: string) => invoke<string>("create_note", { folder }),
   noteSnapshot: async (id: string) => bytes(await invoke<ArrayBuffer>("note_snapshot", { id })),
@@ -97,14 +140,54 @@ export const api = {
   deleteNote: (id: string) => invoke("delete_note", { id }),
   restoreNote: (id: string) => invoke("restore_note", { id }),
   purgeNote: (id: string) => invoke("purge_note", { id }),
-  createFolder: (name: string) => invoke<string>("create_folder", { name }),
+  createFolder: (name: string, parentId = "") => invoke<string>("create_folder", { name, parentId }),
   renameFolder: (id: string, name: string) => invoke("rename_folder", { id, name }),
+  moveFolder: (id: string, parentId: string) => invoke("move_folder", { id, parentId }),
   deleteFolder: (id: string) => invoke("delete_folder", { id }),
+  listTags: () => invoke<TagCount[]>("list_tags", {}),
+  addNoteTag: (id: string, tag: string, vault = false) => invoke("add_note_tag", { id, tag, vault }),
+  removeNoteTag: (id: string, tag: string, vault = false) => invoke("remove_note_tag", { id, tag, vault }),
+  moveNoteToVault: (id: string) => invoke<string>("move_note_to_vault", { id }),
+
+  listQuickTasks: () => invoke<QuickTask[]>("list_quick_tasks"),
+  createQuickTask: (text: string, due: string | null = null) =>
+    invoke<string>("create_quick_task", { text, due }),
+  updateQuickTask: (
+    id: string,
+    patch: { text?: string | null; due?: string | null; clearDue?: boolean; done?: boolean | null },
+  ) =>
+    invoke("update_quick_task", {
+      id,
+      text: patch.text ?? null,
+      due: patch.due ?? null,
+      clearDue: patch.clearDue ?? false,
+      done: patch.done ?? null,
+    }),
+  deleteQuickTask: (id: string) => invoke("delete_quick_task", { id }),
+  clearCompletedQuickTasks: (scope: "all" | "today" | "upcoming" | "inbox", today: string) =>
+    invoke<number>("clear_completed_quick_tasks", { scope, today }),
+  listNoteChecklists: () => invoke<NoteChecklist[]>("list_note_checklists"),
+  toggleNoteCheckItem: (noteId: string, itemIdx: number) =>
+    invoke("toggle_note_check_item", { noteId, itemIdx }),
+  setNoteCheckDue: (noteId: string, itemIdx: number, due: string | null) =>
+    invoke("set_note_check_due", { noteId, itemIdx, due }),
+  addNoteCheckItem: (noteId: string, text: string, due: string | null = null) =>
+    invoke("add_note_check_item", { noteId, text, due }),
+  clearNoteCompletedItems: (noteId: string) =>
+    invoke<number>("clear_note_completed_items", { noteId }),
+  createNoteList: (title: string, folder = "") =>
+    invoke<string>("create_note_list", { title, folder }),
+
+  pdfTextPreview: (hash: string) => invoke<string | null>("pdf_text_preview", { hash }),
+
   devices: () => invoke<Device[]>("devices"),
   renameDevice: (name: string) => invoke("rename_device", { name }),
   removeDevice: (id: string) => invoke("remove_device", { id }),
   inviteCode: () => invoke<string>("invite_code"),
   join: (code: string) => invoke<string>("join", { code }),
+  scanQr: () => withExternalUi(() => invoke<string | null>("scan_qr")),
+  saveTextFile: (name: string, content: string, mime = "text/html") =>
+    withExternalUi(() => invoke<string | null>("save_text_file", { name, content, mime })),
   addAttachment: (data: Uint8Array, name: string, mime: string) =>
     invoke<AttachmentInfo>("add_attachment", binary(data), {
       headers: { "x-name": encodeURIComponent(name), "x-mime": encodeURIComponent(mime) },
@@ -117,10 +200,12 @@ export const api = {
     invoke("open_attachment", { hash, key, name }),
 
   vaultStatus: () => invoke<VaultStatus>("vault_status"),
-  vaultCreate: (password: string) => invoke<string>("vault_create", { password }),
+  vaultCreate: (password: string, words: 12 | 24 = 12) => invoke<string>("vault_create", { password, words }),
   vaultUnlock: (password: string) => invoke("vault_unlock", { password }),
   vaultUnlockRecovery: (words: string, password: string) => invoke("vault_unlock_recovery", { words, password }),
   vaultChangePassword: (old: string, nw: string) => invoke("vault_change_password", { old, new: nw }),
+  vaultRegenerateRecovery: (password: string, words: 12 | 24 = 12) =>
+    invoke<string>("vault_regenerate_recovery", { password, words }),
   vaultLock: () => invoke("vault_lock"),
   vaultTouch: () => invoke("vault_touch"),
   vaultSetAutolock: (secs: number) => invoke("vault_set_autolock", { secs }),
@@ -145,6 +230,7 @@ export const api = {
   backupNow: () => withExternalUi(() => invoke<string | null>("backup_now")),
   backupSettings: () => invoke<BackupSettings>("backup_settings"),
   setBackupDir: (clear: boolean) => invoke<string | null>("set_backup_dir", { clear }),
+  setScreenProtected: (on: boolean) => invoke("set_screen_protected", { on }),
 };
 
 /** Note operations, for regular notes or for the vault. */
@@ -186,29 +272,6 @@ export function b64ToBytes(s: string): Uint8Array {
   return out;
 }
 
-export function formatSize(n: number): string {
-  if (n < 1024) return `${n} Б`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} КБ`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} МБ`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(1)} ГБ`;
-}
-
-export function formatDate(ms: number): string {
-  if (!ms) return "";
-  const d = new Date(ms);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString())
-    return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  const y = new Date(now);
-  y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "Вчера";
-  return d.toLocaleDateString("ru-RU", {
-    day: "numeric",
-    month: "short",
-    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
-  });
-}
-
 export function errorText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
@@ -216,6 +279,7 @@ export function errorText(e: unknown): string {
 export type View =
   | { kind: "all" }
   | { kind: "folder"; id: string }
+  | { kind: "tasks" }
   | { kind: "trash" }
   | { kind: "devices" }
   | { kind: "vault" };

@@ -8,21 +8,30 @@
     type AppInfo,
     type Folder,
     type NoteRow,
+    type TagCount,
     type VaultStatus,
     type View,
   } from "./lib/api";
   import { notifyBlobReady } from "./lib/editor";
+  import { t } from "./lib/i18n";
+  import { initPrefs } from "./lib/prefs";
   import Sidebar from "./components/Sidebar.svelte";
   import NoteList from "./components/NoteList.svelte";
   import NoteEditor from "./components/NoteEditor.svelte";
+  import TasksView from "./components/TasksView.svelte";
   import Devices from "./components/Devices.svelte";
   import VaultGate from "./components/VaultGate.svelte";
   import VaultSettings from "./components/VaultSettings.svelte";
+  import SettingsModal from "./components/SettingsModal.svelte";
+
+  initPrefs();
 
   let info = $state<AppInfo | null>(null);
   let folders = $state<Folder[]>([]);
+  let tags = $state<TagCount[]>([]);
   let notes = $state<NoteRow[]>([]);
   let view = $state<View>({ kind: "all" });
+  let activeTag = $state<string | null>(null);
   let query = $state("");
   let selected = $state<string | null>(null);
   let error = $state<string | null>(null);
@@ -35,6 +44,11 @@
   let remote = $state<{ id: string; data: string; n: number } | null>(null);
   let remoteCounter = 0;
   let devicesTick = $state(0);
+  let pairedDevicesCount = $state(0);
+  let onlineDevicesCount = $state(0);
+  let tasksTick = $state(0);
+  let openTasksCount = $state(0);
+  let settingsOpen = $state(false);
 
   // vault
   let vault = $state<VaultStatus | null>(null);
@@ -55,17 +69,53 @@
     try {
       const folder = view.kind === "folder" ? view.id : null;
       const q = query.trim() || null;
-      if (view.kind === "vault") notes = vault?.unlocked ? await api.vaultList(q, vaultTrash) : [];
-      else notes = view.kind === "devices" ? [] : await api.listNotes(folder, q, view.kind === "trash");
+      if (view.kind === "vault") {
+        notes = vault?.unlocked ? await api.vaultList(q, vaultTrash) : [];
+      } else if (view.kind === "devices" || view.kind === "tasks") {
+        notes = [];
+      } else {
+        notes = await api.listNotes(folder, q, view.kind === "trash", true, activeTag);
+      }
     } catch (e) {
       showError(e);
     }
   }
+
   async function refreshFolders() {
     try {
       folders = await api.listFolders();
     } catch (e) {
       showError(e);
+    }
+  }
+
+  async function refreshTags() {
+    try {
+      tags = await api.listTags();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshTasksCount() {
+    try {
+      const [qt, nc] = await Promise.all([api.listQuickTasks(), api.listNoteChecklists()]);
+      const openQuick = qt.filter((x) => !x.done).length;
+      const openNote = nc.reduce((acc, l) => acc + l.items.filter((i) => !i.checked).length, 0);
+      openTasksCount = openQuick + openNote;
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshDevicesCount() {
+    try {
+      const list = await api.devices();
+      const peers = list.filter((d) => !d.is_self);
+      pairedDevicesCount = peers.length;
+      onlineDevicesCount = peers.filter((d) => d.online).length;
+    } catch {
+      // ignore
     }
   }
 
@@ -75,16 +125,27 @@
     refreshTimer = setTimeout(() => {
       refreshNotes();
       refreshFolders();
+      refreshTags();
+      refreshTasksCount();
     }, 150);
   }
 
   $effect(() => {
-    // re-query when the view or search changes
+    // re-query when the view, tag filter, or search changes
     view;
+    activeTag;
     query;
     vaultTrash;
     vault?.unlocked;
     refreshNotes();
+  });
+
+  $effect(() => {
+    const protect =
+      view.kind === "vault" &&
+      (!narrow || pane !== "sidebar") &&
+      Boolean(vault?.unlocked || gateHold);
+    api.setScreenProtected(protect).catch(() => {});
   });
 
   async function refreshVault() {
@@ -117,6 +178,7 @@
   }
 
   onMount(() => {
+    initPrefs();
     const onResize = () => (width = window.innerWidth);
     window.addEventListener("resize", onResize);
     const onPop = () => {
@@ -135,10 +197,19 @@
     api.info().then((i) => (info = i), showError);
     refreshVault();
     refreshFolders();
+    refreshTags();
+    refreshTasksCount();
+    refreshDevicesCount();
+    const devicesTimer = setInterval(refreshDevicesCount, 15_000);
     const un = onCoreEvent((e) => {
       switch (e.type) {
         case "notes_changed":
           scheduleRefresh();
+          tasksTick++;
+          break;
+        case "tasks_changed":
+          tasksTick++;
+          refreshTasksCount();
           break;
         case "note_updated":
           if (e.id === selected) remote = { id: e.id, data: e.data, n: ++remoteCounter };
@@ -146,6 +217,7 @@
           break;
         case "devices_changed":
           devicesTick++;
+          refreshDevicesCount();
           break;
         case "blob_ready":
           notifyBlobReady(e.hash);
@@ -163,6 +235,7 @@
       }
     });
     return () => {
+      clearInterval(devicesTimer);
       window.removeEventListener("resize", onResize);
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("visibilitychange", onVisibility);
@@ -178,13 +251,26 @@
     query = "";
     vaultTrash = false;
     vaultSettings = false;
+    if (v.kind === "tasks" || v.kind === "devices" || v.kind === "vault" || v.kind === "trash") {
+      activeTag = null;
+    }
     if (v.kind === "devices" || (v.kind === "vault" && !vault?.unlocked)) {
       selected = null;
       pane = "editor";
       pushBack();
     } else {
+      if (v.kind === "tasks") selected = null;
       pane = "list";
     }
+  }
+
+  function selectTag(tag: string | null) {
+    activeTag = tag;
+    if (tag && (view.kind === "tasks" || view.kind === "devices" || view.kind === "vault" || view.kind === "trash")) {
+      view = { kind: "all" };
+      selected = null;
+    }
+    if (narrow) pane = "list";
   }
 
   function openNote(id: string) {
@@ -208,6 +294,7 @@
   }
   function leaveEditorPane() {
     if (view.kind === "devices" || gateShown) pane = "sidebar";
+    else if (view.kind === "tasks") pane = "list";
     else if (vaultSettings) {
       vaultSettings = false;
       pane = "list";
@@ -225,7 +312,7 @@
         return;
       }
       const folder = view.kind === "folder" ? view.id : "";
-      if (view.kind === "trash" || view.kind === "devices") view = { kind: "all" };
+      if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") view = { kind: "all" };
       const id = await api.createNote(folder);
       await refreshNotes();
       openNote(id);
@@ -239,12 +326,13 @@
     // let in-flight edits reach the core before judging the note empty
     await new Promise((r) => setTimeout(r, 400));
     if (selected === id) return;
-    const rows = isVault ? api.vaultList(null, false) : api.listNotes(null, null, false);
+    const rows = isVault ? api.vaultList(null, false) : api.listNotes(null, null, false, true, null);
     const row = (await rows.catch(() => [] as NoteRow[])).find((n) => n.id === id);
     if (row && !row.title && !row.snippet && !row.has_attachments && row.deleted_at == null) {
       try {
         await (isVault ? api.vaultPurge(id) : api.purgeNote(id));
         refreshNotes();
+        refreshTags();
       } catch {}
     }
   }
@@ -273,18 +361,33 @@
   }
 
   const selectedRow = $derived(notes.find((n) => n.id === selected) ?? null);
+  const editorTags = $derived.by<TagCount[]>(() => {
+    if (!inVault) return tags;
+    const counts = new Map<string, number>();
+    for (const n of notes) {
+      if (n.deleted_at != null) continue;
+      for (const tg of n.tags ?? []) {
+        counts.set(tg, (counts.get(tg) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  });
   const title = $derived(
     view.kind === "all"
-      ? "Все заметки"
+      ? t("sidebar.allNotes")
       : view.kind === "trash"
-        ? "Корзина"
+        ? t("sidebar.trash")
         : view.kind === "devices"
-          ? "Устройства"
-          : view.kind === "vault"
-            ? vaultTrash
-              ? "Корзина сейфа"
-              : "Сейф"
-          : (folders.find((f) => view.kind === "folder" && f.id === view.id)?.name ?? "Папка"),
+          ? t("sidebar.devices")
+          : view.kind === "tasks"
+            ? t("sidebar.tasks")
+            : view.kind === "vault"
+              ? vaultTrash
+                ? t("list.vaultTrash")
+                : t("list.vault")
+              : (folders.find((f) => view.kind === "folder" && f.id === view.id)?.name ?? t("list.folder")),
   );
 </script>
 
@@ -292,100 +395,150 @@
   {#if !narrow || pane === "sidebar"}
     <Sidebar
       {folders}
+      {tags}
+      {openTasksCount}
+      {pairedDevicesCount}
+      {onlineDevicesCount}
       {view}
+      {activeTag}
       {narrow}
       vaultOpen={vault?.unlocked ?? false}
       onselect={selectView}
+      onselectTag={selectTag}
+      onopenSettings={() => (settingsOpen = true)}
       onerror={showError}
       onchanged={() => {
         refreshFolders();
         refreshNotes();
+        refreshTags();
       }}
     />
   {/if}
 
-  {#if view.kind !== "devices" && !gateShown && (!narrow || pane === "list")}
-    <NoteList
-      {notes}
-      {title}
-      {narrow}
-      trash={view.kind === "trash" || (inVault && vaultTrash)}
-      vault={inVault
-        ? {
-            onlock: () => api.vaultLock(),
-            onsettings: openVaultSettings,
-            ontrash: () => {
-              vaultTrash = !vaultTrash;
-              selected = null;
-            },
-          }
-        : undefined}
-      bind:query
-      {selected}
-      onopen={select}
-      onnew={newNote}
-      onback={() => (pane = "sidebar")}
-    />
-  {/if}
-
-  {#if !narrow || pane === "editor"}
-    <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
-      {#if view.kind === "devices"}
-        <Devices {info} {narrow} tick={devicesTick} onback={back} onerror={showError} />
-      {:else if gateShown && vault}
-        <VaultGate
-          status={vault}
-          {narrow}
-          onback={back}
-          hold={(on) => (gateHold = on)}
-          onopened={async () => {
-            await refreshVault();
-            if (narrow) {
-              if (backEntry) {
-                backEntry = false;
-                history.back();
-              }
-              pane = "list";
+  {#if view.kind === "tasks"}
+    {#if !narrow || pane === "list" || pane === "editor"}
+      <TasksView
+        {narrow}
+        pane={pane === "editor" ? "editor" : "list"}
+        tick={tasksTick}
+        onbackToSidebar={() => (pane = "sidebar")}
+        onopenDetail={() => {
+          pane = "editor";
+          pushBack();
+        }}
+        onbackToList={back}
+        onopenNote={(noteId, folderId) => {
+          activeTag = null;
+          view = folderId ? { kind: "folder", id: folderId } : { kind: "all" };
+          select(noteId);
+        }}
+        onerror={showError}
+        oncountsChanged={(c) => (openTasksCount = c)}
+      />
+    {/if}
+  {:else}
+    {#if view.kind !== "devices" && !gateShown && (!narrow || pane === "list")}
+      <NoteList
+        {notes}
+        {folders}
+        {view}
+        {activeTag}
+        {title}
+        {narrow}
+        trash={view.kind === "trash" || (inVault && vaultTrash)}
+        vault={inVault
+          ? {
+              onlock: () => api.vaultLock(),
+              onsettings: openVaultSettings,
+              ontrash: () => {
+                vaultTrash = !vaultTrash;
+                selected = null;
+              },
             }
-          }}
-        />
-      {:else if inVault && vaultSettings && vault}
-        <VaultSettings status={vault} {narrow} onback={back} onchanged={() => (refreshVault(), refreshNotes())} />
-      {:else if selected}
-        {#key selected}
-          <NoteEditor
-            id={selected}
-            row={selectedRow}
-            {folders}
+          : undefined}
+        bind:query
+        {selected}
+        onopen={select}
+        onnew={newNote}
+        onback={() => (pane = "sidebar")}
+        onclearTag={() => (activeTag = null)}
+      />
+    {/if}
+
+    {#if !narrow || pane === "editor"}
+      <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
+        {#if view.kind === "devices"}
+          <Devices {info} {narrow} tick={devicesTick} onback={back} onerror={showError} />
+        {:else if gateShown && vault}
+          <VaultGate
+            status={vault}
             {narrow}
-            {remote}
-            vault={inVault}
             onback={back}
-            onerror={showError}
-            onremoved={() => {
-              if (backEntry) {
-                backEntry = false;
-                history.back();
+            hold={(on) => (gateHold = on)}
+            onopened={async () => {
+              await refreshVault();
+              if (narrow) {
+                if (backEntry) {
+                  backEntry = false;
+                  history.back();
+                }
+                pane = "list";
               }
-              selected = null;
-              pane = "list";
-              refreshNotes();
             }}
           />
-        {/key}
-      {:else}
-        <div class="flex flex-1 items-center justify-center text-sm" style="color: var(--fg-dim)">
-          Выберите заметку или создайте новую
-        </div>
-      {/if}
-    </main>
+        {:else if inVault && vaultSettings && vault}
+          <VaultSettings status={vault} {narrow} onback={back} onchanged={() => (refreshVault(), refreshNotes())} />
+        {:else if selected}
+          {#key selected}
+            <NoteEditor
+              id={selected}
+              row={selectedRow}
+              {folders}
+              allTags={editorTags}
+              {narrow}
+              {remote}
+              vault={inVault}
+              vaultStatus={vault}
+              onback={back}
+              onerror={showError}
+              onchanged={() => {
+                refreshNotes();
+                refreshTags();
+                refreshTasksCount();
+              }}
+              onopenSettings={() => (settingsOpen = true)}
+              onopenVault={() => selectView({ kind: "vault" })}
+              onremoved={() => {
+                if (backEntry) {
+                  backEntry = false;
+                  history.back();
+                }
+                selected = null;
+                pane = "list";
+                refreshNotes();
+                refreshTags();
+                refreshTasksCount();
+              }}
+            />
+          {/key}
+        {:else}
+          <div class="flex flex-1 items-center justify-center text-sm" style="color: var(--fg-dim)">
+            {t("app.emptyPrompt")}
+          </div>
+        {/if}
+      </main>
+    {/if}
   {/if}
 </div>
+
+{#if settingsOpen}
+  <SettingsModal onclose={() => (settingsOpen = false)} />
+{/if}
 
 {#if toastText}
   <div
     class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg px-4 py-2 text-sm text-white shadow-lg"
-    style="background: #333"
+    style="background: #233030"
     role="status"
   >
     {toastText}
@@ -396,7 +549,8 @@
 
 {#if error}
   <div
-    class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg bg-red-600 px-4 py-2 text-sm text-white shadow-lg"
+    class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg px-4 py-2 text-sm text-white shadow-lg"
+    style="background: var(--danger)"
     role="alert"
   >
     {error}

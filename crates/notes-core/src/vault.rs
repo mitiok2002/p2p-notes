@@ -1,7 +1,7 @@
 //! The vault: notes encrypted with a vault key (VK).
 //!
 //! * VK is 256 random bits, stored only wrapped: by a key derived from the master password
-//!   (Argon2id) and by the recovery key (24 BIP39 words). Both wraps, the salt and the KDF
+//!   (Argon2id) and by the recovery key (12 or 24 BIP39 words). Both wraps, the salt and the KDF
 //!   parameters live in the plaintext `vault` document, which syncs like any other.
 //! * Every vault note is a Loro document `vnote:<uuid>`. It never touches disk or the network in
 //!   plaintext: each change is a *packet* — the Loro bytes sealed with VK (XChaCha20-Poly1305),
@@ -13,12 +13,12 @@
 //!   and wipes VK.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     time::{Duration, Instant},
 };
 
 use anyhow::{anyhow, bail, Context, Result};
-use loro::{ExportMode, LoroDoc, LoroMap, LoroValue, VersionVector};
+use loro::{Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroText, LoroValue, ValueOrContainer, VersionVector};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use zeroize::Zeroizing;
@@ -92,12 +92,27 @@ fn key_check(vk: &[u8; 32]) -> Vec<u8> {
 fn recovery_key(words: &str) -> Result<Key> {
     let normalized = words.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     let m = bip39::Mnemonic::parse_normalized(&normalized)
-        .map_err(|_| anyhow!("Ключ восстановления введён неверно: нужно 24 слова из списка"))?;
+        .map_err(|_| anyhow!("Ключ восстановления введён неверно: нужно 12 или 24 слова из списка"))?;
     let entropy = Zeroizing::new(m.to_entropy());
-    if entropy.len() != 32 {
-        bail!("Ключ восстановления должен состоять из 24 слов");
+    if !matches!(entropy.len(), 16 | 32) {
+        bail!("Ключ восстановления должен состоять из 12 или 24 слов");
     }
     Ok(crypto::derive(CTX_REC, &entropy))
+}
+
+fn gen_recovery_bytes<const N: usize>() -> Result<(String, Key)> {
+    let entropy = Zeroizing::new(crypto::random_bytes::<N>());
+    let words = bip39::Mnemonic::from_entropy(entropy.as_ref())?.to_string();
+    let rk = crypto::derive(CTX_REC, entropy.as_ref());
+    Ok((words, rk))
+}
+
+fn generate_recovery(word_count: u8) -> Result<(String, Key)> {
+    match word_count {
+        12 => gen_recovery_bytes::<16>(),
+        24 => gen_recovery_bytes::<32>(),
+        _ => bail!("Ключ восстановления должен состоять из 12 или 24 слов"),
+    }
 }
 
 pub(crate) fn backup_secret(vk: &[u8; 32]) -> x25519_dalek::StaticSecret {
@@ -204,6 +219,32 @@ impl OpenVault {
             _ => None,
         };
         let local_updated = self.entries.get(note_id).map(|e| e.row.updated_at).unwrap_or(0);
+        let mut tag_set: BTreeSet<String> = c.inline_tags.into_iter().collect();
+        if let Some(LoroValue::Map(tm)) = m.get("tags") {
+            for (k, v) in tm.iter() {
+                let norm = index::normalize_tag(k);
+                if norm.is_empty() {
+                    continue;
+                }
+                match v {
+                    LoroValue::Bool(true) => {
+                        tag_set.insert(norm);
+                    }
+                    LoroValue::Bool(false) => {
+                        tag_set.remove(&norm);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let has_pdf = c
+            .attachments
+            .iter()
+            .any(|a| crate::store::is_pdf_attachment(&a.mime, &a.name));
+        let first_img = c
+            .attachments
+            .iter()
+            .find(|a| a.mime.to_ascii_lowercase().starts_with("image/"));
         let row = NoteRow {
             id: note_id.to_string(),
             folder_id: String::new(),
@@ -214,6 +255,12 @@ impl OpenVault {
             pinned: matches!(m.get("pinned"), Some(LoroValue::Bool(true))),
             deleted_at: i("deleted_at"),
             has_attachments: !c.attachments.is_empty(),
+            has_pdf,
+            tags: tag_set.into_iter().collect(),
+            thumb_hash: first_img.map(|a| a.hash.clone()),
+            thumb_key: first_img.map(|a| a.key.clone()),
+            thumb_mime: first_img.map(|a| a.mime.clone()),
+            pdf_match: None,
         };
         self.entries.insert(note_id.to_string(), Entry { row, body: c.body.to_lowercase(), atts: c.attachments });
     }
@@ -269,23 +316,26 @@ impl Core {
         }
     }
 
-    /// Creates the vault and opens it. Returns the 24-word recovery key, shown to the user once.
+    /// Creates the vault and opens it. Returns the 12-word recovery key, shown to the user once.
     pub fn vault_create(&self, password: &str) -> Result<String> {
-        self.vault_create_with(password, KdfParams::DEFAULT)
+        self.vault_create_with_words(password, KdfParams::DEFAULT, 12)
     }
 
     pub fn vault_create_with(&self, password: &str, kdf: KdfParams) -> Result<String> {
+        self.vault_create_with_words(password, kdf, 12)
+    }
+
+    /// Creates the vault with a 12- or 24-word recovery key and opens it.
+    pub fn vault_create_with_words(&self, password: &str, kdf: KdfParams, word_count: u8) -> Result<String> {
         if self.vault_keys()?.is_some() {
             bail!("Сейф уже создан");
         }
         if password.chars().count() < 8 {
             bail!("Мастер-пароль должен быть не короче 8 символов");
         }
+        let (words, rk) = generate_recovery(word_count)?;
         let vk = crypto::random_key();
         let (salt, wrapped_pw) = wrap_password(&vk, password, kdf)?;
-        let entropy = Zeroizing::new(crypto::random_bytes::<32>());
-        let words = bip39::Mnemonic::from_entropy(entropy.as_ref())?.to_string();
-        let rk = crypto::derive(CTX_REC, entropy.as_ref());
         let keys = VaultKeys {
             salt,
             kdf,
@@ -296,6 +346,16 @@ impl Core {
         };
         self.write_keys(&keys)?;
         self.vault_open_with(vk)?;
+        Ok(words)
+    }
+
+    /// Generates a new recovery key (12 or 24 words) for the vault, invalidating the old one.
+    pub fn vault_regenerate_recovery(&self, password: &str, word_count: u8) -> Result<String> {
+        let mut keys = self.require_keys()?;
+        let vk = keys.unwrap_password(password)?;
+        let (words, rk) = generate_recovery(word_count)?;
+        keys.wrapped_rec = crypto::seal(&rk, vk.as_ref(), AAD_REC);
+        self.write_keys(&keys)?;
         Ok(words)
     }
 
@@ -575,6 +635,91 @@ impl Core {
         })
     }
 
+    pub fn vault_add_note_tag(&self, note_id: &str, tag: &str) -> Result<()> {
+        let tag = index::normalize_tag(tag);
+        if tag.is_empty() {
+            bail!("Тег не может быть пустым");
+        }
+        self.vault_change(note_id, false, |doc| {
+            let tags = doc.get_map("meta").ensure_mergeable_map("tags")?;
+            tags.insert(&tag, true)?;
+            Ok(())
+        })
+    }
+
+    pub fn vault_remove_note_tag(&self, note_id: &str, tag: &str) -> Result<()> {
+        let tag = index::normalize_tag(tag);
+        if tag.is_empty() {
+            return Ok(());
+        }
+        self.vault_change(note_id, false, |doc| {
+            let tags = doc.get_map("meta").ensure_mergeable_map("tags")?;
+            tags.insert(&tag, false)?;
+            Ok(())
+        })
+    }
+
+    pub fn move_note_to_vault(&self, note_id: &str) -> Result<String> {
+        let _ = self.require_keys()?;
+        let _ = self.vault_key()?;
+
+        let catalog = self.doc(crate::CATALOG)?;
+        let entry = Self::note_entry(&catalog, note_id)?;
+        if matches!(
+            entry.get("purged"),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        ) {
+            bail!("note {note_id} not found");
+        }
+        let meta = entry.get_deep_value();
+        let (created_at, updated_at, pinned, explicit_tags) = match meta {
+            LoroValue::Map(m) => {
+                let i = |k: &str| match m.get(k) {
+                    Some(LoroValue::I64(n)) => Some(*n),
+                    Some(LoroValue::Double(n)) => Some(*n as i64),
+                    _ => None,
+                };
+                let pinned = matches!(m.get("pinned"), Some(LoroValue::Bool(true)));
+                let mut tags = Vec::new();
+                if let Some(LoroValue::Map(tm)) = m.get("tags") {
+                    for (k, v) in tm.iter() {
+                        if matches!(v, LoroValue::Bool(true)) {
+                            let norm = index::normalize_tag(k);
+                            if !norm.is_empty() {
+                                tags.push(norm);
+                            }
+                        }
+                    }
+                }
+                (i("created_at"), i("updated_at"), pinned, tags)
+            }
+            _ => (None, None, false, Vec::new()),
+        };
+
+        let src_doc = self.doc(&crate::note_doc_id(note_id))?;
+        let new_id = self.vault_create_note_with(|dst| {
+            let meta_map = dst.get_map("meta");
+            if let Some(ca) = created_at {
+                meta_map.insert("created_at", ca)?;
+            }
+            if let Some(ua) = updated_at {
+                meta_map.insert("updated_at", ua)?;
+            }
+            meta_map.insert("pinned", pinned)?;
+            if !explicit_tags.is_empty() {
+                let tm = meta_map.ensure_mergeable_map("tags")?;
+                for t in &explicit_tags {
+                    tm.insert(t, true)?;
+                }
+            }
+            copy_loro_map(&src_doc.get_map("doc"), &dst.get_map("doc"))?;
+            Ok(())
+        })?;
+
+        self.purge_note(note_id)?;
+        Ok(new_id)
+    }
+
     /// Applies a local change to a vault note, seals it into a packet, stores and sends it.
     fn vault_change(&self, note_id: &str, create: bool, f: impl FnOnce(&LoroDoc) -> Result<()>) -> Result<()> {
         let doc_id = vnote_doc_id(note_id);
@@ -746,6 +891,74 @@ impl Core {
             .map(|o| o.entries.values().flat_map(|e| e.atts.clone()).collect())
             .unwrap_or_default()
     }
+
+    pub(crate) fn vault_references_blob(&self, hash: &str) -> bool {
+        self.inner
+            .vault
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|o| o.entries.values().any(|e| e.atts.iter().any(|a| a.hash == hash)))
+    }
+}
+
+fn copy_loro_map(src: &LoroMap, dst: &LoroMap) -> Result<()> {
+    let keys: Vec<String> = src.keys().map(|k| k.to_string()).collect();
+    for k in keys {
+        match src.get(&k) {
+            Some(ValueOrContainer::Value(v)) => {
+                dst.insert(&k, v)?;
+            }
+            Some(ValueOrContainer::Container(c)) => match c {
+                Container::Map(m) => {
+                    let dm = dst.insert_container(&k, LoroMap::new())?;
+                    copy_loro_map(&m, &dm)?;
+                }
+                Container::List(l) => {
+                    let dl = dst.insert_container(&k, LoroList::new())?;
+                    copy_loro_list(&l, &dl)?;
+                }
+                Container::Text(t) => {
+                    let dt = dst.insert_container(&k, LoroText::new())?;
+                    dt.apply_delta(&t.to_delta())?;
+                }
+                other => {
+                    dst.insert(&k, ValueOrContainer::Container(other).get_deep_value())?;
+                }
+            },
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+fn copy_loro_list(src: &LoroList, dst: &LoroList) -> Result<()> {
+    for i in 0..src.len() {
+        match src.get(i) {
+            Some(ValueOrContainer::Value(v)) => {
+                dst.push(v)?;
+            }
+            Some(ValueOrContainer::Container(c)) => match c {
+                Container::Map(m) => {
+                    let dm = dst.push_container(LoroMap::new())?;
+                    copy_loro_map(&m, &dm)?;
+                }
+                Container::List(l) => {
+                    let dl = dst.push_container(LoroList::new())?;
+                    copy_loro_list(&l, &dl)?;
+                }
+                Container::Text(t) => {
+                    let dt = dst.push_container(LoroText::new())?;
+                    dt.apply_delta(&t.to_delta())?;
+                }
+                other => {
+                    dst.push(ValueOrContainer::Container(other).get_deep_value())?;
+                }
+            },
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -774,12 +987,76 @@ mod tests {
 
     #[test]
     fn recovery_words_roundtrip() {
-        let entropy = [9u8; 32];
-        let words = bip39::Mnemonic::from_entropy(&entropy).unwrap().to_string();
-        assert_eq!(words.split(' ').count(), 24);
-        let a = recovery_key(&words).unwrap();
-        let b = recovery_key(&format!("  {}  ", words.to_uppercase().replace(' ', "\n"))).unwrap();
-        assert_eq!(*a, *b);
+        for (len, count) in [(16usize, 12usize), (32, 24)] {
+            let entropy = vec![9u8; len];
+            let words = bip39::Mnemonic::from_entropy(&entropy).unwrap().to_string();
+            assert_eq!(words.split(' ').count(), count);
+            let a = recovery_key(&words).unwrap();
+            let b = recovery_key(&format!("  {}  ", words.to_uppercase().replace(' ', "\n"))).unwrap();
+            assert_eq!(*a, *b);
+        }
         assert!(recovery_key("abandon abandon").is_err());
+    }
+
+    fn test_core(dir: &std::path::Path) -> Core {
+        Core::open(&crate::Config {
+            data_dir: dir.to_path_buf(),
+            device_name: "test".to_string(),
+            public_network: false,
+            db_key: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn create_with_12_and_24_words_and_unlock_recovery() {
+        let dir12 = tempfile::tempdir().unwrap();
+        let c12 = test_core(dir12.path());
+        let words12 = c12.vault_create_with_words("master password 12", KdfParams::TEST, 12).unwrap();
+        assert_eq!(words12.split(' ').count(), 12);
+        let note12 = c12.vault_create_note().unwrap();
+        c12.vault_lock();
+        c12.vault_unlock_recovery(&words12, "new password 12").unwrap();
+        assert!(c12.vault_note_snapshot(&note12).is_ok());
+
+        let dir24 = tempfile::tempdir().unwrap();
+        let c24 = test_core(dir24.path());
+        assert!(c24.vault_create_with_words("master password 24", KdfParams::TEST, 18).is_err());
+        let words24 = c24.vault_create_with_words("master password 24", KdfParams::TEST, 24).unwrap();
+        assert_eq!(words24.split(' ').count(), 24);
+        let note24 = c24.vault_create_note().unwrap();
+        c24.vault_lock();
+        c24.vault_unlock_recovery(&words24, "new password 24").unwrap();
+        assert!(c24.vault_note_snapshot(&note24).is_ok());
+    }
+
+    #[test]
+    fn regenerate_recovery_switches_word_count_and_invalidates_old() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = test_core(dir.path());
+        let pw = "correct horse battery";
+        let words24 = c.vault_create_with_words(pw, KdfParams::TEST, 24).unwrap();
+        assert_eq!(words24.split(' ').count(), 24);
+        let note_id = c.vault_create_note().unwrap();
+
+        // Wrong password or invalid word count fails
+        assert!(c.vault_regenerate_recovery("wrong password", 12).is_err());
+        assert!(c.vault_regenerate_recovery(pw, 15).is_err());
+
+        // 24 -> 12
+        let words12 = c.vault_regenerate_recovery(pw, 12).unwrap();
+        assert_eq!(words12.split(' ').count(), 12);
+        c.vault_lock();
+        assert!(c.vault_unlock_recovery(&words24, "another password 1").is_err());
+        c.vault_unlock_recovery(&words12, "another password 1").unwrap();
+        assert!(c.vault_note_snapshot(&note_id).is_ok());
+
+        // 12 -> 24
+        let words24_new = c.vault_regenerate_recovery("another password 1", 24).unwrap();
+        assert_eq!(words24_new.split(' ').count(), 24);
+        c.vault_lock();
+        assert!(c.vault_unlock_recovery(&words12, "another password 2").is_err());
+        c.vault_unlock_recovery(&words24_new, "another password 2").unwrap();
+        assert!(c.vault_note_snapshot(&note_id).is_ok());
     }
 }
