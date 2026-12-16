@@ -403,6 +403,7 @@ const ru = {
   "voice.holdTooShort": "Удерживайте кнопку чуть дольше для записи",
   "voice.noSpeechDetected": "Речь не распознана",
   "voice.noModelError": "Локальная модель распознавания не установлена",
+  "voice.noteDefaultTitle": "Голосовая заметка · {time}",
 
   "voice.dialogTitle": "Скачать голосовую модель",
   "voice.dialogVaultTitle": "Нужна локальная модель",
@@ -876,6 +877,7 @@ const en: Record<I18nKey, string> = {
   "voice.holdTooShort": "Hold the button a bit longer to record",
   "voice.noSpeechDetected": "No speech recognized",
   "voice.noModelError": "No local speech recognition model installed",
+  "voice.noteDefaultTitle": "Voice note · {time}",
 
   "voice.dialogTitle": "Download voice model",
   "voice.dialogVaultTitle": "Local model required",

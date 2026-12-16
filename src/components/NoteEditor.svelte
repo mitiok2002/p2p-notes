@@ -316,7 +316,7 @@
     if (session && pendingVoice && !inTrash) {
       const res = pendingVoice;
       onconsumePendingVoice?.();
-      insertVoiceResult(session.editor, res);
+      insertVoiceResult(session.editor, res, { asNewNote: true });
     }
   });
 
@@ -1031,10 +1031,8 @@
   </div>
 
   {#if narrow && !inTrash && voiceState.target === "editor" && voiceState.status !== "idle"}
-    <div class="pointer-events-none flex justify-center px-3 py-2">
-      <div class="pointer-events-auto">
-        <VoiceHud narrow={true} />
-      </div>
+    <div class="mobile-hud-anchor">
+      <VoiceHud narrow={true} />
     </div>
   {/if}
 
@@ -1557,6 +1555,14 @@
     bottom: 54px;
     transform: translateX(-50%);
     z-index: 25;
+    pointer-events: auto;
+  }
+  .mobile-hud-anchor {
+    position: absolute;
+    top: calc(var(--safe-top) + 56px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 30;
     pointer-events: auto;
   }
 </style>

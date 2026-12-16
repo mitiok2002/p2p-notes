@@ -1613,9 +1613,68 @@ export function openNote(
   };
 }
 
-export function insertVoiceResult(editor: Editor, result: VoiceResult) {
+function voiceTimestamp(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function splitVoiceTitleAndBody(raw: string): { title: string; body: string } {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length >= 2 && lines[0].length <= 60) {
+    return {
+      title: lines[0].replace(/\.+$/, "") || lines[0],
+      body: lines.slice(1).join("\n"),
+    };
+  }
+
+  const m = raw.match(/^(.+?[.!?…])(?:\s+)([\s\S]+)$/);
+  if (m) {
+    const first = m[1].trim();
+    const rest = m[2].trim();
+    if (first.length >= 3 && first.length <= 60 && rest.length > 0) {
+      return {
+        title: first.replace(/\.+$/, "") || first,
+        body: rest,
+      };
+    }
+  }
+
+  return {
+    title: t("voice.noteDefaultTitle", { time: voiceTimestamp() }),
+    body: raw,
+  };
+}
+
+export function insertVoiceResult(editor: Editor, result: VoiceResult, opts?: { asNewNote?: boolean }) {
   const raw = result.text.trim();
-  const chain = editor.chain().focus();
+
+  if (opts?.asNewNote) {
+    const nodes: Record<string, unknown>[] = [];
+    if (raw) {
+      const { title, body } = splitVoiceTitleAndBody(raw);
+      nodes.push({ type: "paragraph", content: [{ type: "text", text: title }] });
+      for (const line of body.split(/\n+/).map((l) => l.trim()).filter(Boolean)) {
+        nodes.push({ type: "paragraph", content: [{ type: "text", text: line }] });
+      }
+    } else {
+      nodes.push({
+        type: "paragraph",
+        content: [{ type: "text", text: t("voice.noteDefaultTitle", { time: voiceTimestamp() }) }],
+      });
+    }
+    if (result.attachment) {
+      nodes.push({ type: "attachment", attrs: result.attachment });
+    }
+    editor.chain().insertContent(nodes).run();
+    return;
+  }
+
+  const chain = !isMobile() || editor.isFocused ? editor.chain().focus() : editor.chain();
 
   if (raw) {
     const { $from } = editor.state.selection;
