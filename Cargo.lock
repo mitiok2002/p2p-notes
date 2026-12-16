@@ -3801,7 +3801,7 @@ dependencies = [
 
 [[package]]
 name = "notes-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3830,7 +3830,7 @@ dependencies = [
 
 [[package]]
 name = "notes-p2p"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6112,7 +6112,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-native"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
