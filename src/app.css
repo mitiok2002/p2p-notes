@@ -126,6 +126,34 @@ select {
   color: inherit;
 }
 
+header,
+nav,
+footer,
+aside,
+[role="toolbar"],
+button,
+.np-drawer-panel,
+.editor-status-bar {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.note-editor,
+input,
+textarea,
+code,
+.attachment-pdf-text,
+.secret-value.revealed,
+.words {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.words li span {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 :root {
   --safe-top: max(env(safe-area-inset-top, 0px), var(--native-inset-top, 0px));
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--native-inset-bottom, 0px));
@@ -363,6 +391,7 @@ dialog.np-dialog.np-dialog-fullscreen {
   font-family: var(--font-sans);
   font-size: 0.75rem;
   user-select: none;
+  -webkit-user-select: none;
 }
 .note-editor .code-lang-select {
   background: transparent;
@@ -473,6 +502,7 @@ dialog.np-dialog.np-dialog-fullscreen {
   color: var(--fg-dim);
   transition: opacity 0.12s, background 0.12s;
   user-select: none;
+  -webkit-user-select: none;
 }
 .task-due-btn:hover {
   background: var(--bg-hover);
@@ -578,6 +608,8 @@ dialog.np-dialog.np-dialog-fullscreen {
   font-size: 0.82em;
   background: var(--bg);
   color: var(--fg);
+  user-select: none;
+  -webkit-user-select: none;
 }
 .attachment-btn:hover {
   background: var(--bg-hover);
@@ -602,6 +634,7 @@ dialog.np-dialog.np-dialog-fullscreen {
   white-space: pre-wrap;
   color: var(--fg);
   user-select: text;
+  -webkit-user-select: text;
 }
 .attachment-pdf-text.dim {
   color: var(--fg-dim);
@@ -644,6 +677,7 @@ dialog.np-dialog.np-dialog-fullscreen {
 .secret-value.revealed {
   letter-spacing: normal;
   user-select: text;
+  -webkit-user-select: text;
 }
 .secret-actions,
 .secret-row {
@@ -655,6 +689,8 @@ dialog.np-dialog.np-dialog-fullscreen {
   padding: 6px;
   border-radius: 6px;
   color: var(--fg-dim);
+  user-select: none;
+  -webkit-user-select: none;
 }
 .secret-btn:hover {
   background: var(--bg-hover);
@@ -736,6 +772,7 @@ dialog.np-dialog.np-dialog-fullscreen {
   gap: 0.35rem;
   padding: 0.2rem 0.1rem 0.1rem;
   user-select: none;
+  -webkit-user-select: none;
 }
 .mini-cal-head {
   display: flex;

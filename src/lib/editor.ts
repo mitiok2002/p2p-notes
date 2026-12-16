@@ -8,7 +8,7 @@ import CodeBlock from "@tiptap/extension-code-block";
 import { TaskItem, TaskList, type TaskItemOptions } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
@@ -18,6 +18,8 @@ import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
 
 export const MAX_ATTACHMENT = 500 * 1024 * 1024;
+const FLUSH_DEBOUNCE_MS = 250;
+const FLUSH_MAX_WAIT_MS = 1200;
 
 type BlobWaiters = Map<string, Set<() => void>>;
 const blobWaiters: BlobWaiters = new Map();
@@ -254,7 +256,9 @@ const Attachment = Node.create<{ isVault: boolean }>({
       return {
         dom,
         ignoreMutation: () => true,
-        stopEvent: (e: Event) => e.type === "click" || e.type === "mousedown",
+        stopEvent: (e: Event) =>
+          (e.type === "click" || e.type === "mousedown") &&
+          Boolean((e.target as HTMLElement | null)?.closest("button, a, .attachment-pdf-text")),
         destroy() {
           cancelWait?.();
           window.removeEventListener("notes-prefs-changed", onPrefs);
@@ -837,6 +841,33 @@ function buildTokenPattern(lang: string): RegExp | null {
   }
 }
 
+function isCallAhead(text: string, idx: number, allowBang: boolean): boolean {
+  const len = text.length;
+  let i = idx;
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+      i++;
+      continue;
+    }
+    if (ch === 40) return true;
+    if (allowBang && ch === 33) {
+      i++;
+      while (i < len) {
+        const c2 = text.charCodeAt(i);
+        if (c2 === 32 || c2 === 9 || c2 === 10 || c2 === 13) {
+          i++;
+          continue;
+        }
+        return c2 === 40;
+      }
+      return false;
+    }
+    return false;
+  }
+  return false;
+}
+
 function decorateCodeBlock(node: PMNode, pos: number, out: Decoration[]) {
   const lang = normalizeLang(node.attrs.language as string | null);
   const text = node.textContent;
@@ -867,11 +898,8 @@ function decorateCodeBlock(node: PMNode, pos: number, out: Decoration[]) {
           out.push(Decoration.inline(base + start, base + end, { class: "tok-kw" }));
         } else if (/^[A-Z]/.test(word)) {
           out.push(Decoration.inline(base + start, base + end, { class: "tok-type" }));
-        } else {
-          const after = text.slice(end);
-          if (/^\s*\(/.test(after) || (lang === "rust" && /^\s*!\s*\(/.test(after))) {
-            out.push(Decoration.inline(base + start, base + end, { class: "tok-fn" }));
-          }
+        } else if (isCallAhead(text, end, lang === "rust")) {
+          out.push(Decoration.inline(base + start, base + end, { class: "tok-fn" }));
         }
       }
     }
@@ -915,9 +943,10 @@ function buildCodeDecorations(doc: PMNode): DecorationSet {
       decorateCodeBlock(node, pos, decos);
       return false;
     }
+    if (node.isTextblock) return false;
     return true;
   });
-  return DecorationSet.create(doc, decos);
+  return decos.length === 0 ? DecorationSet.empty : DecorationSet.create(doc, decos);
 }
 
 const codeHighlightKey = new PluginKey<DecorationSet>("codeHighlight");
@@ -1153,7 +1182,14 @@ export function openNote(
   let acked = doc.oplogVersion();
   let sending = false;
   let dirty = false;
+  let pendingDirty = false;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  let touchTap: { id: number; x: number; y: number; time: number; from: number; to: number } | null = null;
+  let tapTimer: ReturnType<typeof setTimeout> | null = null;
+
   const flush = async () => {
+    if (!pendingDirty && !dirty) return;
     if (sending) {
       dirty = true;
       return;
@@ -1162,17 +1198,43 @@ export function openNote(
     try {
       do {
         dirty = false;
+        pendingDirty = false;
         const vv = doc.oplogVersion();
-        await push(noteId, doc.export({ mode: "update", from: acked }));
+        const update = doc.export({ mode: "update", from: acked });
+        if (update.length) await push(noteId, update);
         acked = vv;
-      } while (dirty);
+      } while (dirty || pendingDirty);
     } catch (e) {
       onError(e);
     } finally {
       sending = false;
     }
   };
-  const unsubscribe = doc.subscribeLocalUpdates(() => void flush());
+
+  const flushNow = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (maxWaitTimer !== null) {
+      clearTimeout(maxWaitTimer);
+      maxWaitTimer = null;
+    }
+    if (pendingDirty || dirty) {
+      void flush();
+    }
+  };
+
+  const scheduleFlush = () => {
+    pendingDirty = true;
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = setTimeout(flushNow, FLUSH_DEBOUNCE_MS);
+    if (maxWaitTimer === null) {
+      maxWaitTimer = setTimeout(flushNow, FLUSH_MAX_WAIT_MS);
+    }
+  };
+
+  const unsubscribe = doc.subscribeLocalUpdates(() => scheduleFlush());
 
   const LoroBinding = Extension.create({
     name: "loro",
@@ -1207,6 +1269,67 @@ export function openNote(
     ],
     editorProps: {
       attributes: { class: "note-editor np-editor-body", spellcheck: "true" },
+      handleDOMEvents: {
+        pointerdown(view, event) {
+          touchTap = null;
+          if (
+            event.pointerType !== "touch" ||
+            !view.editable ||
+            (event.target as HTMLElement | null)?.closest("button, a, input, select, textarea, label")
+          ) {
+            return false;
+          }
+          if (!view.state.selection.empty || window.getSelection()?.isCollapsed === false) {
+            touchTap = {
+              id: event.pointerId,
+              x: event.clientX,
+              y: event.clientY,
+              time: Date.now(),
+              from: view.state.selection.from,
+              to: view.state.selection.to,
+            };
+          }
+          return false;
+        },
+        pointercancel() {
+          touchTap = null;
+          return false;
+        },
+        pointerup(view, event) {
+          const tap = touchTap;
+          if (!tap || event.pointerId !== tap.id) return false;
+          touchTap = null;
+          if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10 || Date.now() - tap.time > 350) {
+            return false;
+          }
+          const clientX = event.clientX;
+          const clientY = event.clientY;
+          if (tapTimer !== null) clearTimeout(tapTimer);
+          tapTimer = setTimeout(() => {
+            tapTimer = null;
+            if (view.isDestroyed || !view.editable) return;
+            const cur = view.state.selection;
+            const domSel = window.getSelection();
+            const pmStuck = !cur.empty && cur.from === tap.from && cur.to === tap.to;
+            const domStuck = Boolean(
+              domSel &&
+                !domSel.isCollapsed &&
+                (view.dom.contains(domSel.anchorNode) || view.dom.contains(domSel.focusNode)),
+            );
+            if (!pmStuck && !domStuck) return;
+
+            const coords = view.posAtCoords({ left: clientX, top: clientY });
+            const rawPos = coords ? coords.pos : cur.to;
+            const pos = Math.max(0, Math.min(rawPos, view.state.doc.content.size));
+            view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(pos))));
+            if (domSel && !domSel.isCollapsed) {
+              domSel.collapseToEnd();
+            }
+            view.focus();
+          }, 40);
+          return false;
+        },
+      },
       handleClick(_view, pos, event) {
         const anchor = (event.target as HTMLElement | null)?.closest("a");
         if (!anchor || !opts.onLinkClick) return false;
@@ -1245,6 +1368,13 @@ export function openNote(
     },
   });
 
+  const onVisibility = () => {
+    if (document.hidden) flushNow();
+  };
+  editor.on("blur", flushNow);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", flushNow);
+
   return {
     editor,
     doc,
@@ -1256,6 +1386,13 @@ export function openNote(
       }
     },
     destroy: () => {
+      flushNow();
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushNow);
+      if (tapTimer !== null) {
+        clearTimeout(tapTimer);
+        tapTimer = null;
+      }
       activeDuePopover?.close();
       unsubscribe();
       editor.destroy();

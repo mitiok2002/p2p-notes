@@ -163,15 +163,34 @@
   }
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingBackgroundRefresh = false;
   function scheduleRefresh() {
+    if (narrow && pane === "editor") {
+      clearTimeout(refreshTimer);
+      pendingBackgroundRefresh = true;
+      return;
+    }
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
       refreshNotes();
       refreshFolders();
       refreshTags();
       refreshTasksCount();
-    }, 150);
+    }, 300);
   }
+
+  $effect(() => {
+    const isNarrow = narrow;
+    const curPane = pane;
+    if (!(isNarrow && curPane === "editor") && pendingBackgroundRefresh) {
+      pendingBackgroundRefresh = false;
+      clearTimeout(refreshTimer);
+      refreshNotes();
+      refreshFolders();
+      refreshTags();
+      refreshTasksCount();
+    }
+  });
 
   $effect(() => {
     // re-query when the view, tag filter, or search changes

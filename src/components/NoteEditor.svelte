@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { Selection } from "@tiptap/pm/state";
   import {
     Bold,
     Check,
@@ -94,10 +95,15 @@
   let fileInput = $state<HTMLInputElement>()!;
   let session = $state<NoteSession | null>(null);
   let loading = $state(true);
-  // bumps on every transaction so toolbar active states & completed task count refresh
-  let tick = $state(0);
+  // bumps on transactions (coalesced per microtask) so doc-derived counts & active marks refresh cleanly
+  let docTick = $state(0);
+  let selTick = $state(0);
+  let pendingDocTick = false;
+  let pendingSelTick = false;
+  let tickQueued = false;
   let lastRemote = 0;
   let hideCompleted = $state(false);
+  let canvasTapStart: { x: number; y: number } | null = null;
 
   // Link popover state
   let linkPopover = $state<LinkEditInfo | null>(null);
@@ -206,7 +212,7 @@
 
   // Count checked taskItems in live doc
   const completedCount = $derived.by(() => {
-    tick;
+    docTick;
     if (!session) return 0;
     let count = 0;
     session.editor.state.doc.descendants((node) => {
@@ -239,8 +245,31 @@
         isVault: vault,
         onLinkClick: openLinkEditor,
       });
-      session.editor.on("transaction", () => queueMicrotask(() => tick++));
-      session.editor.setEditable(!inTrash);
+      session.editor.on("transaction", ({ transaction }) => {
+        if (transaction.docChanged) {
+          pendingDocTick = true;
+          pendingSelTick = true;
+        } else if (transaction.selectionSet || transaction.storedMarksSet) {
+          pendingSelTick = true;
+        } else {
+          return;
+        }
+        if (!tickQueued) {
+          tickQueued = true;
+          queueMicrotask(() => {
+            tickQueued = false;
+            if (pendingDocTick) {
+              pendingDocTick = false;
+              docTick++;
+            }
+            if (pendingSelTick) {
+              pendingSelTick = false;
+              selTick++;
+            }
+          });
+        }
+      });
+      if (session.editor.isEditable !== !inTrash) session.editor.setEditable(!inTrash);
       if (!row?.title && !inTrash) session.editor.commands.focus("end");
     } catch (e) {
       onerror(e);
@@ -263,13 +292,47 @@
     closeNoteMenu();
   });
   $effect(() => {
-    session?.editor.setEditable(!inTrash);
+    if (session && session.editor.isEditable !== !inTrash) {
+      session.editor.setEditable(!inTrash);
+    }
   });
 
   const is = (name: string, attrs?: Record<string, unknown>) => {
-    tick;
+    selTick;
     return session?.editor.isActive(name, attrs) ?? false;
   };
+
+  function handleCanvasPointerDown(e: PointerEvent) {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".note-editor, button, a, input, select, textarea, dialog, .editor-status-bar")) {
+      canvasTapStart = null;
+      return;
+    }
+    canvasTapStart = { x: e.clientX, y: e.clientY };
+  }
+
+  function handleCanvasClick(e: MouseEvent) {
+    const start = canvasTapStart;
+    canvasTapStart = null;
+    if (!start || !session || inTrash) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) return;
+
+    const editorEl = host?.querySelector(".note-editor") as HTMLElement | null;
+    if (!editorEl) return;
+    const rect = editorEl.getBoundingClientRect();
+    const view = session.editor.view;
+    const clampedX = Math.max(rect.left + 4, Math.min(e.clientX, Math.max(rect.left + 4, rect.right - 4)));
+    const hit = e.clientY >= rect.bottom - 4 ? null : view.posAtCoords({ left: clampedX, top: e.clientY });
+    const sel = hit
+      ? Selection.near(view.state.doc.resolve(hit.pos))
+      : Selection.atEnd(view.state.doc);
+    const domSel = window.getSelection();
+    if (domSel && !domSel.isCollapsed) {
+      domSel.removeAllRanges();
+    }
+    view.dispatch(view.state.tr.setSelection(sel));
+    view.focus();
+  }
   const chain = () => session!.editor.chain().focus();
 
   async function pickFiles(e: Event) {
@@ -871,10 +934,15 @@
     </div>
   {/if}
 
-  <div class="min-h-0 flex-1 overflow-y-auto">
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div
+    class="min-h-0 flex-1 overflow-y-auto"
+    onpointerdown={handleCanvasPointerDown}
+    onclick={handleCanvasClick}
+  >
     <div class="mx-auto max-w-[72ch] px-6 pt-4 sm:px-10">
       {#if row && (inTrash || completedCount > 0)}
-        <div class="mb-2 flex items-center justify-center gap-3 text-xs" style="color: var(--fg-dim)">
+        <div class="editor-status-bar mb-2 flex items-center justify-center gap-3 text-xs" style="color: var(--fg-dim)">
           {#if inTrash}<span>{t("editor.inTrash")}</span>{/if}
           {#if completedCount > 0}
             <button
@@ -1228,6 +1296,7 @@
     padding: 6px;
     border-radius: 6px;
     color: var(--fg-dim);
+    touch-action: manipulation;
   }
   .tb:hover {
     background: var(--bg-hover);
