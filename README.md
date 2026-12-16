@@ -10,6 +10,7 @@
   <a href="#features">Features</a> ·
   <a href="#privacy--security">Security</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="ROADMAP.md">Roadmap</a> ·
   <a href="#русский">Русский</a>
 </p>
 
