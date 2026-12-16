@@ -10,9 +10,10 @@ use std::{
 };
 
 use notes_ai::{
-    active_model_id, delete_model, download_model, encode_wav_16k_mono, ensure_active_if_none,
-    list_models, pcm16_to_f32, set_active_model, trim_silence, LocalSttManager, VoiceModelInfo,
-    TARGET_SAMPLE_RATE,
+    active_model_id, apply_voice_rules, delete_model, download_model, encode_wav_16k_mono,
+    ensure_active_if_none, list_models, load_rules, pcm16_to_f32, reset_rules, save_rules,
+    set_active_model, trim_silence, LocalSttManager, VoiceModelInfo, VoiceRuleResult,
+    VoiceRulesConfig, TARGET_SAMPLE_RATE,
 };
 use serde::Serialize;
 use tauri::{Emitter, State};
@@ -31,6 +32,7 @@ pub struct VoiceResult {
     pub duration_ms: u64,
     pub model_id: String,
     pub attachment: Option<AttachmentInfo>,
+    pub structured: Option<VoiceRuleResult>,
 }
 
 enum RecorderSlot {
@@ -41,17 +43,22 @@ enum RecorderSlot {
 
 pub struct VoiceManager {
     models_dir: PathBuf,
+    rules_path: PathBuf,
     stt: Arc<Mutex<LocalSttManager>>,
+    rules: Arc<Mutex<VoiceRulesConfig>>,
     downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
     recorder: Mutex<RecorderSlot>,
 }
 
 impl VoiceManager {
-    pub fn new(models_dir: PathBuf) -> Self {
+    pub fn new(models_dir: PathBuf, rules_path: PathBuf) -> Self {
         notes_ai::cleanup_stale_tmp_dirs(&models_dir);
+        let initial_rules = load_rules(&rules_path);
         Self {
             stt: Arc::new(Mutex::new(LocalSttManager::new(models_dir.clone()))),
             models_dir,
+            rules_path,
+            rules: Arc::new(Mutex::new(initial_rules)),
             downloads: Mutex::new(HashMap::new()),
             recorder: Mutex::new(RecorderSlot::Idle),
         }
@@ -720,6 +727,7 @@ pub async fn voice_stop(
     v: State<'_, VoiceManager>,
     save_audio: bool,
     vault: bool,
+    today_iso: Option<String>,
 ) -> R<VoiceResult> {
     let handle = {
         let mut rec = v
@@ -756,6 +764,7 @@ pub async fn voice_stop(
 
     let model_id = active_model_id(&v.models_dir).ok_or_else(|| "NO_LOCAL_MODEL".to_string())?;
     let stt = v.stt.clone();
+    let rules = v.rules.clone();
     let core = s.core.clone();
     let model_id_job = model_id.clone();
     #[cfg(target_os = "android")]
@@ -790,6 +799,16 @@ pub async fn voice_stop(
             guard.transcribe_pcm16(&pcm, Some(&model_id_job)).map_err(err)?
         };
 
+        let structured = if !text.trim().is_empty() {
+            let cfg = rules
+                .lock()
+                .map_err(|_| "Voice rules lock poisoned".to_string())?
+                .clone();
+            Some(apply_voice_rules(&text, &cfg, today_iso.as_deref()))
+        } else {
+            None
+        };
+
         let attachment = if save_audio && !pcm.is_empty() {
             let floats = Zeroizing::new(pcm16_to_f32(&pcm));
             let has_audio = !text.trim().is_empty()
@@ -817,6 +836,7 @@ pub async fn voice_stop(
             duration_ms,
             model_id: model_id_job,
             attachment,
+            structured,
         })
     })
     .await
@@ -863,6 +883,54 @@ pub async fn voice_cancel(app: tauri::AppHandle, v: State<'_, VoiceManager>) -> 
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn voice_get_rules(v: State<'_, VoiceManager>) -> R<VoiceRulesConfig> {
+    let guard = v
+        .rules
+        .lock()
+        .map_err(|_| "Voice rules lock poisoned".to_string())?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn voice_save_rules(
+    v: State<'_, VoiceManager>,
+    config: VoiceRulesConfig,
+) -> R<VoiceRulesConfig> {
+    let mut guard = v
+        .rules
+        .lock()
+        .map_err(|_| "Voice rules lock poisoned".to_string())?;
+    let saved = save_rules(&v.rules_path, &config).map_err(err)?;
+    *guard = saved.clone();
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn voice_reset_rules(v: State<'_, VoiceManager>) -> R<VoiceRulesConfig> {
+    let mut guard = v
+        .rules
+        .lock()
+        .map_err(|_| "Voice rules lock poisoned".to_string())?;
+    let defaults = reset_rules(&v.rules_path).map_err(err)?;
+    *guard = defaults.clone();
+    Ok(defaults)
+}
+
+#[tauri::command]
+pub fn voice_test_rules(
+    v: State<'_, VoiceManager>,
+    text: String,
+    today_iso: Option<String>,
+) -> R<VoiceRuleResult> {
+    let cfg = v
+        .rules
+        .lock()
+        .map_err(|_| "Voice rules lock poisoned".to_string())?
+        .clone();
+    Ok(apply_voice_rules(&text, &cfg, today_iso.as_deref()))
 }
 
 #[tauri::command]

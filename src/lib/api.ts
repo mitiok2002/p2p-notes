@@ -102,11 +102,55 @@ export type VoiceDownloadProgress = {
   error: string | null;
 };
 
+export type RuleAction = "checklist" | "tasks" | "note";
+
+export type AppendMode = "always_new" | "append_matching" | "append_last";
+
+export type VoiceRule = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  builtin: boolean;
+  triggers: string[];
+  action: RuleAction;
+  append_mode: AppendMode;
+  default_title: string | null;
+  target_folder: string | null;
+  tags: string[];
+  keep_raw: boolean;
+};
+
+export type VoiceRulesConfig = {
+  version: number;
+  enabled: boolean;
+  clean_fillers: boolean;
+  keep_raw_transcript: boolean;
+  rules: VoiceRule[];
+};
+
+export type ParsedTaskItem = { text: string; due: string | null };
+
+export type VoiceRuleResult = {
+  rule_id: string | null;
+  rule_name: string | null;
+  action: RuleAction | null;
+  append_mode: AppendMode;
+  title: string | null;
+  paragraphs: string[];
+  items: ParsedTaskItem[];
+  target_folder: string | null;
+  tags: string[];
+  raw_text: string;
+  cleaned_text: string;
+  keep_raw: boolean;
+};
+
 export type VoiceResult = {
   text: string;
   duration_ms: number;
   model_id: string;
   attachment: AttachmentInfo | null;
+  structured?: VoiceRuleResult | null;
 };
 
 export type VoiceStartResult = { permission_prompted: boolean };
@@ -277,8 +321,14 @@ export const api = {
   voiceSelectModel: (id: string) => invoke("voice_select_model", { id }),
   voiceStart: (vault: boolean, autoStop: boolean) =>
     withExternalUi(() => invoke<VoiceStartResult>("voice_start", { vault, autoStop })),
-  voiceStop: (saveAudio: boolean, vault: boolean) => invoke<VoiceResult>("voice_stop", { saveAudio, vault }),
+  voiceStop: (saveAudio: boolean, vault: boolean, todayIso?: string) =>
+    invoke<VoiceResult>("voice_stop", { saveAudio, vault, todayIso: todayIso ?? null }),
   voiceCancel: () => invoke("voice_cancel", {}),
+  voiceGetRules: () => invoke<VoiceRulesConfig>("voice_get_rules"),
+  voiceSaveRules: (config: VoiceRulesConfig) => invoke<VoiceRulesConfig>("voice_save_rules", { config }),
+  voiceResetRules: () => invoke<VoiceRulesConfig>("voice_reset_rules"),
+  voiceTestRules: (text: string, todayIso?: string) =>
+    invoke<VoiceRuleResult>("voice_test_rules", { text, todayIso: todayIso ?? null }),
   setNoteSource: (id: string, source: string, vault = false) =>
     invoke("set_note_source", { id, source, vault }),
 };

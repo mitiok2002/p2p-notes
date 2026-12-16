@@ -13,7 +13,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
 import { LoroSyncPlugin, LoroUndoPlugin, redo, undo } from "loro-prosemirror";
-import { api, type AttachmentInfo, type VoiceResult } from "./api";
+import { api, type AttachmentInfo, type ParsedTaskItem, type VoiceResult } from "./api";
 import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
 
@@ -1650,13 +1650,107 @@ function splitVoiceTitleAndBody(raw: string): { title: string; body: string } {
   };
 }
 
-export function insertVoiceResult(editor: Editor, result: VoiceResult, opts?: { asNewNote?: boolean }) {
-  const raw = result.text.trim();
+function buildTaskItemNodes(items: ParsedTaskItem[]): Record<string, unknown>[] {
+  return items.map((item) => ({
+    type: "taskItem",
+    attrs: { checked: false, due: item.due ?? null },
+    content: [
+      {
+        type: "paragraph",
+        content: item.text ? [{ type: "text", text: item.text }] : [],
+      },
+    ],
+  }));
+}
 
-  if (opts?.asNewNote) {
+function buildTaskListNode(items: ParsedTaskItem[]): Record<string, unknown> {
+  return {
+    type: "taskList",
+    content: buildTaskItemNodes(items),
+  };
+}
+
+function appendItemsToExistingTaskList(
+  editor: Editor,
+  items: ParsedTaskItem[],
+  preferCursorList: boolean,
+): boolean {
+  let target: { pos: number; node: PMNode } | null = null;
+  if (preferCursorList) {
+    const { $from } = editor.state.selection;
+    for (let d = $from.depth; d >= 1; d--) {
+      const node = $from.node(d);
+      if (node.type.name === "taskList") {
+        target = { pos: $from.before(d), node };
+        break;
+      }
+    }
+  }
+  if (!target) {
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "taskList") {
+        target = { pos, node };
+        return false;
+      }
+    });
+  }
+  if (!target) return false;
+  const insertPos = target.pos + target.node.nodeSize - 1;
+  return editor.chain().insertContentAt(insertPos, buildTaskItemNodes(items)).run();
+}
+
+function buildRawBlockquote(rawText: string): Record<string, unknown> {
+  return {
+    type: "blockquote",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: `${t("voice.rawTranscriptPrefix")} ${rawText}` }],
+      },
+    ],
+  };
+}
+
+export function insertVoiceResult(
+  editor: Editor,
+  result: VoiceResult,
+  opts?: { mode?: "new" | "append" | "inline"; asNewNote?: boolean },
+) {
+  const raw = result.text.trim();
+  const st = result.structured ?? null;
+  const mode = opts?.mode ?? (opts?.asNewNote ? "new" : "inline");
+
+  if (mode === "new") {
     const nodes: Record<string, unknown>[] = [];
-    if (raw) {
-      const { title, body } = splitVoiceTitleAndBody(raw);
+    if (st && st.rule_id) {
+      const titleText = st.title?.trim() || t("voice.noteDefaultTitle", { time: voiceTimestamp() });
+      nodes.push({ type: "paragraph", content: [{ type: "text", text: titleText }] });
+      if (st.items.length > 0) {
+        nodes.push(buildTaskListNode(st.items));
+      } else {
+        const paras =
+          st.paragraphs.length > 0
+            ? st.paragraphs
+            : st.cleaned_text.trim()
+              ? [st.cleaned_text.trim()]
+              : [];
+        for (const line of paras.map((l) => l.trim()).filter(Boolean)) {
+          nodes.push({ type: "paragraph", content: [{ type: "text", text: line }] });
+        }
+      }
+      if (st.keep_raw && st.raw_text.trim()) {
+        nodes.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        nodes.push({ type: "attachment", attrs: result.attachment });
+      }
+      editor.chain().insertContent(nodes).run();
+      return;
+    }
+
+    const effective = st?.cleaned_text?.trim() || raw;
+    if (effective) {
+      const { title, body } = splitVoiceTitleAndBody(effective);
       nodes.push({ type: "paragraph", content: [{ type: "text", text: title }] });
       for (const line of body.split(/\n+/).map((l) => l.trim()).filter(Boolean)) {
         nodes.push({ type: "paragraph", content: [{ type: "text", text: line }] });
@@ -1667,6 +1761,9 @@ export function insertVoiceResult(editor: Editor, result: VoiceResult, opts?: { 
         content: [{ type: "text", text: t("voice.noteDefaultTitle", { time: voiceTimestamp() }) }],
       });
     }
+    if (st?.keep_raw && st.raw_text.trim() && st.raw_text.trim() !== effective) {
+      nodes.push(buildRawBlockquote(st.raw_text.trim()));
+    }
     if (result.attachment) {
       nodes.push({ type: "attachment", attrs: result.attachment });
     }
@@ -1674,18 +1771,103 @@ export function insertVoiceResult(editor: Editor, result: VoiceResult, opts?: { 
     return;
   }
 
+  if (mode === "append") {
+    const endPos = () => editor.state.doc.content.size;
+    if (st && st.items.length > 0) {
+      const appended = appendItemsToExistingTaskList(editor, st.items, false);
+      if (!appended) {
+        editor.chain().insertContentAt(endPos(), buildTaskListNode(st.items)).run();
+      }
+      const trailingNodes: Record<string, unknown>[] = [];
+      if (st.keep_raw && st.raw_text.trim()) {
+        trailingNodes.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        trailingNodes.push({ type: "attachment", attrs: result.attachment });
+      }
+      if (trailingNodes.length > 0) {
+        editor.chain().insertContentAt(endPos(), trailingNodes).run();
+      }
+      return;
+    }
+
+    const nodes: Record<string, unknown>[] = [];
+    const effective = st?.cleaned_text?.trim() || raw;
+    const rawLines =
+      st && st.rule_id
+        ? st.paragraphs.length > 0
+          ? st.paragraphs
+          : effective
+            ? [effective]
+            : []
+        : effective
+          ? effective.split(/\n+/)
+          : [];
+    const paras = rawLines.map((l) => l.trim()).filter(Boolean);
+    for (const line of paras) {
+      nodes.push({ type: "paragraph", content: [{ type: "text", text: line }] });
+    }
+    const appendedText = paras.join("\n");
+    if (
+      st?.keep_raw &&
+      st.raw_text.trim() &&
+      st.raw_text.trim() !== appendedText &&
+      st.raw_text.trim() !== effective
+    ) {
+      nodes.push(buildRawBlockquote(st.raw_text.trim()));
+    }
+    if (result.attachment) {
+      nodes.push({ type: "attachment", attrs: result.attachment });
+    }
+    if (nodes.length > 0) {
+      editor.chain().insertContentAt(endPos(), nodes).run();
+    }
+    return;
+  }
+
   const chain = !isMobile() || editor.isFocused ? editor.chain().focus() : editor.chain();
 
-  if (raw) {
+  if (st && st.rule_id && st.items.length > 0) {
+    const appended = appendItemsToExistingTaskList(editor, st.items, true);
+    if (appended) {
+      const trailing: Record<string, unknown>[] = [];
+      if (st.keep_raw && st.raw_text.trim()) {
+        trailing.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        trailing.push({ type: "attachment", attrs: result.attachment });
+      }
+      if (trailing.length > 0) {
+        editor.chain().insertContentAt(editor.state.doc.content.size, trailing).run();
+      }
+    } else {
+      const nodes: Record<string, unknown>[] = [buildTaskListNode(st.items)];
+      if (st.keep_raw && st.raw_text.trim()) {
+        nodes.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        nodes.push({ type: "attachment", attrs: result.attachment });
+      }
+      chain.insertContent(nodes).run();
+    }
+    return;
+  }
+
+  const effective = st?.cleaned_text?.trim() || raw;
+  if (effective) {
     const { $from } = editor.state.selection;
-    let textToInsert = raw;
+    let textToInsert = effective;
     if ($from.parent.isTextblock && $from.parentOffset > 0) {
       const prevChar = $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset);
       if (prevChar && !/\s/.test(prevChar)) {
-        textToInsert = " " + raw;
+        textToInsert = " " + effective;
       }
     }
     chain.insertContent(textToInsert);
+  }
+
+  if (st?.keep_raw && st.raw_text.trim() && st.raw_text.trim() !== effective) {
+    chain.insertContent(buildRawBlockquote(st.raw_text.trim()));
   }
 
   if (result.attachment) {

@@ -8,6 +8,7 @@
     externalUi,
     type AppInfo,
     type Folder,
+    type NoteChecklist,
     type NoteRow,
     type TagCount,
     type VaultStatus,
@@ -76,7 +77,9 @@
   let tasksTick = $state(0);
   let openTasksCount = $state(0);
   let settingsOpen = $state(false);
-  let pendingVoiceResult = $state<{ id: string; result: VoiceResult } | null>(null);
+  let pendingVoiceResult = $state<{ id: string; result: VoiceResult; mode: "new" | "append" } | null>(null);
+  let lastOpenedNoteId: string | null = null;
+  let lastOpenedVaultNoteId: string | null = null;
   let hotkeyHoldActive = false;
   let hotkeyHoldDownAt = 0;
 
@@ -437,6 +440,8 @@
   }
 
   function openNote(id: string) {
+    if (view.kind === "vault") lastOpenedVaultNoteId = id;
+    else lastOpenedNoteId = id;
     selected = id;
     pane = "editor";
   }
@@ -541,27 +546,194 @@
     }
   }
 
+  async function findAppendTarget(
+    result: VoiceResult,
+    targetVault: boolean,
+  ): Promise<{ id: string; title: string } | null> {
+    const st = result.structured;
+    if (!st || !st.rule_id || st.append_mode === "always_new") return null;
+
+    if (targetVault) {
+      const vRows = (await api.vaultList(null, false).catch(() => [] as NoteRow[])).filter(
+        (n) => n.deleted_at == null,
+      );
+      if (st.append_mode === "append_last") {
+        const activeCur = selected && view.kind === "vault" ? vRows.find((n) => n.id === selected) : undefined;
+        const prev = lastOpenedVaultNoteId ? vRows.find((n) => n.id === lastOpenedVaultNoteId) : undefined;
+        const picked = activeCur ?? prev ?? vRows[0] ?? null;
+        return picked ? { id: picked.id, title: picked.title } : null;
+      }
+      if (st.append_mode === "append_matching") {
+        const titleLower = st.title?.trim().toLowerCase() || "";
+        const candidates = vRows
+          .filter((n) =>
+            titleLower
+              ? n.title.trim().toLowerCase() === titleLower
+              : st.tags.length > 0 && st.tags.every((tg) => (n.tags ?? []).includes(tg)),
+          )
+          .sort((a, b) => b.updated_at - a.updated_at);
+        const match = candidates[0] ?? null;
+        return match ? { id: match.id, title: match.title } : null;
+      }
+      return null;
+    }
+
+    const [allRows, checklists] = await Promise.all([
+      api.listNotes(null, null, false, true, null).catch(() => [] as NoteRow[]),
+      api.listNoteChecklists().catch(() => [] as NoteChecklist[]),
+    ]);
+    const activeRows = allRows.filter((n) => n.deleted_at == null);
+    const activeById = new Map<string, NoteRow>(activeRows.map((n) => [n.id, n]));
+    const checklistByNote = new Map<string, NoteChecklist>(checklists.map((c) => [c.note_id, c]));
+    const isUnfinishedChecklist = (noteId: string) => {
+      const cl = checklistByNote.get(noteId);
+      return Boolean(cl && (cl.items.length === 0 || cl.items.some((i) => !i.checked)));
+    };
+
+    if (st.append_mode === "append_last") {
+      const openCur = selected && view.kind !== "vault" ? activeById.get(selected) : undefined;
+      const prevOpen = lastOpenedNoteId ? activeById.get(lastOpenedNoteId) : undefined;
+      if (st.action === "checklist" || st.action === "tasks") {
+        if (openCur && checklistByNote.has(openCur.id)) {
+          return { id: openCur.id, title: openCur.title };
+        }
+        if (prevOpen && isUnfinishedChecklist(prevOpen.id)) {
+          return { id: prevOpen.id, title: prevOpen.title };
+        }
+        const sortedChecklists = [...checklists].sort((a, b) => b.updated_at - a.updated_at);
+        const unfinished = sortedChecklists.find(
+          (c) => activeById.has(c.note_id) && isUnfinishedChecklist(c.note_id),
+        );
+        if (unfinished) {
+          return { id: unfinished.note_id, title: unfinished.note_title || activeById.get(unfinished.note_id)!.title };
+        }
+        const recentChecklist = sortedChecklists.find((c) => activeById.has(c.note_id));
+        if (recentChecklist) {
+          return {
+            id: recentChecklist.note_id,
+            title: recentChecklist.note_title || activeById.get(recentChecklist.note_id)!.title,
+          };
+        }
+        const fallback = openCur ?? prevOpen ?? activeRows[0] ?? null;
+        return fallback ? { id: fallback.id, title: fallback.title } : null;
+      }
+      const fallback = openCur ?? prevOpen ?? activeRows[0] ?? null;
+      return fallback ? { id: fallback.id, title: fallback.title } : null;
+    }
+
+    if (st.append_mode === "append_matching") {
+      const titleLower = st.title?.trim().toLowerCase() || "";
+      const candidates = activeRows
+        .filter((n) =>
+          titleLower
+            ? n.title.trim().toLowerCase() === titleLower
+            : st.tags.length > 0 && st.tags.every((tg) => (n.tags ?? []).includes(tg)),
+        )
+        .sort((a, b) => b.updated_at - a.updated_at);
+      if (st.action === "checklist" || st.action === "tasks") {
+        const match = candidates.find((n) => {
+          const cl = checklistByNote.get(n.id);
+          return !cl || cl.items.length === 0 || cl.items.some((i) => !i.checked);
+        });
+        return match ? { id: match.id, title: match.title } : null;
+      }
+      const match = candidates[0] ?? null;
+      return match ? { id: match.id, title: match.title } : null;
+    }
+
+    return null;
+  }
+
   async function createVoiceNote(result: VoiceResult, targetVault: boolean) {
     try {
       editorReturnView = null;
-      if (targetVault) {
-        if (!vault?.unlocked) return;
-        vaultTrash = false;
-        vaultSettings = false;
-        const id = await api.vaultCreateNote();
-        await api.setNoteSource(id, "voice", true);
-        pendingVoiceResult = { id, result };
+      if (targetVault && !vault?.unlocked) return;
+
+      const appendTarget = await findAppendTarget(result, targetVault);
+      if (appendTarget) {
+        if (result.structured?.tags?.length) {
+          for (const tag of result.structured.tags) {
+            await api.addNoteTag(appendTarget.id, tag, targetVault).catch(() => {});
+          }
+          refreshTags();
+        }
+        const editorMounted =
+          (!narrow || pane === "editor") &&
+          view.kind !== "devices" &&
+          !gateShown &&
+          !(inVault && vaultSettings);
+        if (editorMounted && selected === appendTarget.id && targetVault === (view.kind === "vault")) {
+          window.dispatchEvent(
+            new CustomEvent("notes-voice-insert", {
+              detail: { noteId: appendTarget.id, result, mode: "append" },
+            }),
+          );
+          pane = "editor";
+        } else {
+          pendingVoiceResult = { id: appendTarget.id, result, mode: "append" };
+          if (targetVault) {
+            vaultTrash = false;
+            vaultSettings = false;
+          } else if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") {
+            view = { kind: "all" };
+          }
+          select(appendTarget.id);
+        }
         await refreshNotes();
-        select(id);
+        refreshTasksCount();
+        const title = appendTarget.title || t("common.untitled");
+        if ((result.structured?.items?.length ?? 0) > 0) {
+          toast(t("voice.ruleAppendedItems", { n: result.structured!.items.length, title }));
+        } else {
+          toast(t("voice.ruleAppendedNote", { title }));
+        }
         return;
       }
-      const folder = view.kind === "folder" ? view.id : "";
-      if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") view = { kind: "all" };
-      const id = await api.createNote(folder);
-      await api.setNoteSource(id, "voice", false);
-      pendingVoiceResult = { id, result };
+
+      let id: string;
+      if (targetVault) {
+        vaultTrash = false;
+        vaultSettings = false;
+        id = await api.vaultCreateNote();
+      } else {
+        let folder = view.kind === "folder" ? view.id : "";
+        if (result.structured?.target_folder) {
+          const target = result.structured.target_folder.trim();
+          const targetLower = target.toLowerCase();
+          const matched = folders.find(
+            (f) => f.id === target || f.name.trim().toLowerCase() === targetLower,
+          );
+          if (matched) folder = matched.id;
+        }
+        if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") {
+          view = { kind: "all" };
+        } else if (view.kind === "folder" && folder && folder !== view.id) {
+          view = { kind: "folder", id: folder };
+        }
+        id = await api.createNote(folder);
+      }
+
+      await api.setNoteSource(id, "voice", targetVault);
+      if (result.structured?.tags?.length) {
+        for (const tag of result.structured.tags) {
+          await api.addNoteTag(id, tag, targetVault).catch(() => {});
+        }
+        refreshTags();
+      }
+      pendingVoiceResult = { id, result, mode: "new" };
       await refreshNotes();
+      refreshTasksCount();
       select(id);
+      if (result.structured?.rule_name) {
+        toast(
+          result.structured.items.length > 0
+            ? t("voice.ruleAppliedItems", {
+                name: result.structured.rule_name,
+                n: result.structured.items.length,
+              })
+            : t("voice.ruleApplied", { name: result.structured.rule_name }),
+        );
+      }
     } catch (e) {
       showError(e);
     }
@@ -885,6 +1057,7 @@
                 vault={inVault}
                 vaultStatus={vault}
                 pendingVoice={pendingVoiceResult?.id === selected ? pendingVoiceResult.result : null}
+                pendingVoiceMode={pendingVoiceResult?.id === selected ? pendingVoiceResult.mode : "new"}
                 onconsumePendingVoice={() => (pendingVoiceResult = null)}
                 onback={back}
                 onerror={showError}
@@ -1003,7 +1176,7 @@
 {/if}
 
 {#if settingsOpen}
-  <SettingsModal appVersion={info?.version} {narrow} onclose={() => (settingsOpen = false)} />
+  <SettingsModal appVersion={info?.version} {narrow} {folders} onclose={() => (settingsOpen = false)} />
 {/if}
 
 <ConfirmDialog />

@@ -5,9 +5,12 @@
     ChevronDown,
     ChevronRight,
     Download,
+    Folder as FolderIcon,
     Mic,
     Moon,
     Palette,
+    Pencil,
+    Plus,
     RefreshCw,
     RotateCcw,
     Smartphone,
@@ -15,9 +18,17 @@
     Trash2,
     X,
   } from "@lucide/svelte";
-  import type { VoiceModelInfo } from "../lib/api";
+  import type {
+    AppendMode,
+    Folder,
+    RuleAction,
+    VoiceModelInfo,
+    VoiceRule,
+    VoiceRuleResult,
+    VoiceRulesConfig,
+  } from "../lib/api";
   import { confirmAction } from "../lib/confirm.svelte";
-  import { formatSize, formatSpeed, t } from "../lib/i18n";
+  import { formatDueDate, formatSize, formatSpeed, t, todayIso } from "../lib/i18n";
   import {
     prefs,
     setFont,
@@ -39,22 +50,36 @@
     eventToHotkeyString,
     formatHotkeyDisplay,
     refreshVoiceModels,
+    refreshVoiceRules,
+    resetVoiceRules,
+    saveVoiceRules,
     selectVoiceModel,
+    testVoiceRules,
     voiceState,
   } from "../lib/voice.svelte";
   import ModalDialog from "./ModalDialog.svelte";
+  import VoiceRuleEditor from "./VoiceRuleEditor.svelte";
 
   let {
     appVersion,
     narrow = false,
+    folders = [],
     onclose,
   }: {
     appVersion?: string;
     narrow?: boolean;
+    folders?: Folder[];
     onclose: () => void;
   } = $props();
 
   let notesOpen = $state(false);
+  let editingRule = $state<{ rule: VoiceRule; isNew: boolean } | null>(null);
+  let testerOpen = $state(false);
+  let testInput = $state("");
+  let testResult = $state<VoiceRuleResult | null>(null);
+  let testRunning = $state(false);
+  let testTimer: ReturnType<typeof setTimeout> | undefined;
+  const rulesCfg = $derived(voiceState.rulesConfig);
 
   const busy = $derived(
     updater.status === "checking" ||
@@ -117,8 +142,10 @@
 
   onMount(() => {
     void refreshVoiceModels();
+    void refreshVoiceRules();
     window.addEventListener("keydown", handleWindowKeydown, true);
     return () => {
+      clearTimeout(testTimer);
       window.removeEventListener("keydown", handleWindowKeydown, true);
     };
   });
@@ -188,6 +215,162 @@
       setVoiceHotkey(next);
       voiceState.capturingHotkey = false;
     }
+  }
+
+  function actionLabel(action: RuleAction): string {
+    if (action === "checklist") return t("voice.rules.action.checklist");
+    if (action === "tasks") return t("voice.rules.action.tasks");
+    return t("voice.rules.action.note");
+  }
+
+  function appendBadgeLabel(mode: AppendMode): string | null {
+    if (mode === "append_matching") return t("voice.rules.appendBadge.append_matching");
+    if (mode === "append_last") return t("voice.rules.appendBadge.append_last");
+    return null;
+  }
+
+  function resolveFolderName(raw: string | null): string | null {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const lower = trimmed.toLowerCase();
+    return folders.find((f) => f.id === trimmed || f.name.trim().toLowerCase() === lower)?.name ?? trimmed;
+  }
+
+  function formatTriggersSummary(triggers: string[]): string {
+    if (triggers.length <= 4) return triggers.join(", ");
+    return `${triggers.slice(0, 4).join(", ")}…`;
+  }
+
+  async function updateRulesConfig(next: VoiceRulesConfig) {
+    const saved = await saveVoiceRules(next);
+    if (saved && testerOpen && testInput.trim()) {
+      scheduleRuleTest(0);
+    }
+  }
+
+  function toggleGlobalRuleSwitch(field: "enabled" | "clean_fillers" | "keep_raw_transcript") {
+    const cfg = voiceState.rulesConfig;
+    if (!cfg) return;
+    void updateRulesConfig({ ...cfg, [field]: !cfg[field] });
+  }
+
+  function toggleRuleEnabled(ruleId: string) {
+    const cfg = voiceState.rulesConfig;
+    if (!cfg || !cfg.enabled) return;
+    void updateRulesConfig({
+      ...cfg,
+      rules: cfg.rules.map((r) => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r)),
+    });
+  }
+
+  function openAddRule() {
+    editingRule = {
+      isNew: true,
+      rule: {
+        id: `custom-${crypto.randomUUID().slice(0, 8)}`,
+        name: "",
+        enabled: true,
+        builtin: false,
+        triggers: [],
+        action: "note",
+        append_mode: "always_new",
+        default_title: null,
+        target_folder: null,
+        tags: [],
+        keep_raw: false,
+      },
+    };
+  }
+
+  function openEditRule(rule: VoiceRule) {
+    editingRule = {
+      isNew: false,
+      rule: {
+        ...rule,
+        triggers: [...rule.triggers],
+        tags: [...rule.tags],
+      },
+    };
+  }
+
+  async function handleSaveRule(savedRule: VoiceRule) {
+    const cfg = voiceState.rulesConfig;
+    if (!cfg || !editingRule) return;
+    const rules = editingRule.isNew
+      ? [...cfg.rules, savedRule]
+      : cfg.rules.map((r) => (r.id === savedRule.id ? savedRule : r));
+    const saved = await saveVoiceRules({ ...cfg, rules });
+    if (saved) {
+      editingRule = null;
+      if (testerOpen && testInput.trim()) {
+        scheduleRuleTest(0);
+      }
+    }
+  }
+
+  async function handleDeleteRule(rule: VoiceRule) {
+    const cfg = voiceState.rulesConfig;
+    if (!cfg || rule.builtin) return;
+    if (
+      await confirmAction({
+        message: t("voice.rules.deleteConfirm", { name: rule.name }),
+        confirmLabel: t("common.delete"),
+        danger: true,
+      })
+    ) {
+      await updateRulesConfig({
+        ...cfg,
+        rules: cfg.rules.filter((r) => r.id !== rule.id),
+      });
+    }
+  }
+
+  async function handleResetRules() {
+    if (
+      await confirmAction({
+        message: t("voice.rules.resetConfirm"),
+        confirmLabel: t("voice.rules.reset"),
+        danger: true,
+      })
+    ) {
+      editingRule = null;
+      const cfg = await resetVoiceRules();
+      if (cfg && testerOpen && testInput.trim()) {
+        scheduleRuleTest(0);
+      }
+    }
+  }
+
+  async function runRuleTest(text: string) {
+    const trimmed = text.trim();
+    if (!trimmed) {
+      testResult = null;
+      return;
+    }
+    testRunning = true;
+    const res = await testVoiceRules(trimmed);
+    testRunning = false;
+    if (testInput.trim() === trimmed) {
+      testResult = res;
+    }
+  }
+
+  function scheduleRuleTest(delay = 180) {
+    clearTimeout(testTimer);
+    if (!testInput.trim()) {
+      testResult = null;
+      return;
+    }
+    testTimer = setTimeout(() => {
+      void runRuleTest(testInput);
+    }, delay);
+  }
+
+  function applyTestPreset(text: string) {
+    testInput = text;
+    clearTimeout(testTimer);
+    void runRuleTest(text);
   }
 </script>
 
@@ -459,7 +642,329 @@
         </div>
       </div>
 
-      <!-- Card 2: Local ONNX Models -->
+      <!-- Card 2: Local Rules -->
+      <div class="mt-1 flex items-center justify-between gap-2 px-1">
+        <span class="text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">
+          {t("settings.voiceRulesCard")}
+        </span>
+        <span class="model-badge">{t("settings.voiceRulesBadge")}</span>
+      </div>
+
+      <div
+        class="overflow-hidden rounded-2xl border"
+        style="background: var(--bg-elevated); border-color: var(--border)"
+      >
+        {#if rulesCfg}
+          <div class="flex items-center justify-between gap-3 px-3.5 py-3">
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-medium leading-snug">{t("voice.rules.enabled")}</div>
+              <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">{t("voice.rules.enabledDesc")}</div>
+            </div>
+            <button
+              type="button"
+              class="np-switch"
+              role="switch"
+              aria-checked={rulesCfg.enabled}
+              aria-label={t("voice.rules.enabled")}
+              onclick={() => toggleGlobalRuleSwitch("enabled")}
+            ></button>
+          </div>
+
+          <div
+            class="flex items-center justify-between gap-3 border-t px-3.5 py-3"
+            class:opacity-55={!rulesCfg.enabled}
+            style="border-color: var(--border)"
+          >
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-medium leading-snug">{t("voice.rules.cleanFillers")}</div>
+              <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">{t("voice.rules.cleanFillersDesc")}</div>
+            </div>
+            <button
+              type="button"
+              class="np-switch"
+              role="switch"
+              disabled={!rulesCfg.enabled}
+              aria-checked={rulesCfg.clean_fillers}
+              aria-label={t("voice.rules.cleanFillers")}
+              onclick={() => toggleGlobalRuleSwitch("clean_fillers")}
+            ></button>
+          </div>
+
+          <div
+            class="flex items-center justify-between gap-3 border-t px-3.5 py-3"
+            class:opacity-55={!rulesCfg.enabled}
+            style="border-color: var(--border)"
+          >
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-medium leading-snug">{t("voice.rules.keepRaw")}</div>
+              <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">{t("voice.rules.keepRawDesc")}</div>
+            </div>
+            <button
+              type="button"
+              class="np-switch"
+              role="switch"
+              disabled={!rulesCfg.enabled}
+              aria-checked={rulesCfg.keep_raw_transcript}
+              aria-label={t("voice.rules.keepRaw")}
+              onclick={() => toggleGlobalRuleSwitch("keep_raw_transcript")}
+            ></button>
+          </div>
+
+          {#if editingRule}
+            {#key editingRule.rule.id}
+              <VoiceRuleEditor
+                rule={editingRule.rule}
+                {folders}
+                isNew={editingRule.isNew}
+                onsave={handleSaveRule}
+                oncancel={() => (editingRule = null)}
+              />
+            {/key}
+          {:else}
+            {#each rulesCfg.rules as r (r.id)}
+              {@const folderLabel = resolveFolderName(r.target_folder)}
+              {@const appendBadge = appendBadgeLabel(r.append_mode)}
+              <div
+                class="flex items-start justify-between gap-2.5 border-t px-3.5 py-2.5"
+                class:opacity-55={!rulesCfg.enabled || !r.enabled}
+                style="border-color: var(--border)"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-[13.5px] font-medium leading-snug">{r.name}</span>
+                    <span class="model-badge rec">{actionLabel(r.action)}</span>
+                    {#if appendBadge}
+                      <span class="model-badge">{appendBadge}</span>
+                    {/if}
+                  </div>
+                  {#if r.triggers.length > 0}
+                    <div class="mt-0.5 truncate text-xs" style="color: var(--fg-dim)">
+                      {formatTriggersSummary(r.triggers)}
+                    </div>
+                  {/if}
+                  {#if folderLabel || r.tags.length > 0}
+                    <div class="mt-1 flex flex-wrap items-center gap-1">
+                      {#if folderLabel}
+                        <span class="rule-meta-chip">
+                          <FolderIcon size={11} />
+                          <span>{folderLabel}</span>
+                        </span>
+                      {/if}
+                      {#each r.tags as tag (tag)}
+                        <span class="rule-meta-chip">#{tag}</span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+
+                <div class="flex shrink-0 items-center gap-1 pt-0.5">
+                  <button
+                    type="button"
+                    class="np-switch"
+                    role="switch"
+                    disabled={!rulesCfg.enabled}
+                    aria-checked={r.enabled}
+                    aria-label={r.name}
+                    onclick={() => toggleRuleEnabled(r.id)}
+                  ></button>
+                  <button
+                    type="button"
+                    class="rule-icon-btn"
+                    title={t("voice.rules.editRule")}
+                    aria-label={t("voice.rules.editRule")}
+                    onclick={() => openEditRule(r)}
+                  >
+                    <Pencil size={13} />
+                  </button>
+                  {#if !r.builtin}
+                    <button
+                      type="button"
+                      class="model-trash-btn"
+                      title={t("voice.rules.deleteRule")}
+                      aria-label={t("voice.rules.deleteRule")}
+                      onclick={() => handleDeleteRule(r)}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+
+            <div
+              class="flex flex-wrap items-center justify-between gap-2 border-t px-3.5 py-2.5"
+              style="border-color: var(--border)"
+            >
+              <button type="button" class="check-btn" onclick={openAddRule}>
+                <Plus size={13} />
+                <span>{t("voice.rules.addRule")}</span>
+              </button>
+              <button type="button" class="check-btn" onclick={handleResetRules}>
+                <RotateCcw size={13} />
+                <span>{t("voice.rules.reset")}</span>
+              </button>
+            </div>
+          {/if}
+
+          <!-- Collapsible interactive rule tester -->
+          <div class="border-t" style="border-color: var(--border)">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-medium transition-colors hover:bg-[var(--bg-hover)]"
+              style="color: var(--fg)"
+              aria-expanded={testerOpen}
+              onclick={() => (testerOpen = !testerOpen)}
+            >
+              <span>{t("voice.rules.testTitle")}</span>
+              {#if testerOpen}
+                <ChevronDown size={15} style="color: var(--fg-dim)" />
+              {:else}
+                <ChevronRight size={15} style="color: var(--fg-dim)" />
+              {/if}
+            </button>
+
+            {#if testerOpen}
+              <div
+                class="flex flex-col gap-2.5 border-t px-3.5 py-3"
+                style="border-color: var(--border); background: var(--bg-side)"
+              >
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    class="preset-chip"
+                    onclick={() => applyTestPreset(t("voice.rules.testPreset1Text"))}
+                  >
+                    {t("voice.rules.testPreset1Label")}
+                  </button>
+                  <button
+                    type="button"
+                    class="preset-chip"
+                    onclick={() => applyTestPreset(t("voice.rules.testPreset2Text"))}
+                  >
+                    {t("voice.rules.testPreset2Label")}
+                  </button>
+                  <button
+                    type="button"
+                    class="preset-chip"
+                    onclick={() => applyTestPreset(t("voice.rules.testPreset3Text"))}
+                  >
+                    {t("voice.rules.testPreset3Label")}
+                  </button>
+                  <button
+                    type="button"
+                    class="preset-chip"
+                    onclick={() => applyTestPreset(t("voice.rules.presetContinueText"))}
+                  >
+                    {t("voice.rules.presetContinueLabel")}
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  class="tester-input"
+                  placeholder={t("voice.rules.testPlaceholder")}
+                  bind:value={testInput}
+                  oninput={() => scheduleRuleTest()}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      clearTimeout(testTimer);
+                      void runRuleTest(testInput);
+                    }
+                  }}
+                />
+
+                {#if testRunning && !testResult}
+                  <div class="text-xs" style="color: var(--fg-dim)">{t("common.loading")}</div>
+                {:else if testResult}
+                  {@const previewFolder = resolveFolderName(testResult.target_folder)}
+                  {@const testAppendBadge = appendBadgeLabel(testResult.append_mode)}
+                  {@const today = todayIso()}
+                  <div
+                    class="flex flex-col gap-2 rounded-xl border p-2.5 text-xs"
+                    style="background: var(--bg); border-color: var(--border)"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-1.5">
+                      {#if testResult.rule_name}
+                        <span class="font-semibold" style="color: var(--accent-strong)">
+                          {t("voice.rules.testMatched", { name: testResult.rule_name })}
+                        </span>
+                        <div class="flex flex-wrap items-center gap-1">
+                          {#if testResult.action}
+                            <span class="model-badge rec">{actionLabel(testResult.action)}</span>
+                          {/if}
+                          {#if testAppendBadge}
+                            <span class="model-badge">{testAppendBadge}</span>
+                          {/if}
+                        </div>
+                      {:else}
+                        <span class="font-medium" style="color: var(--fg-dim)">
+                          {t("voice.rules.testNoMatch")}
+                        </span>
+                      {/if}
+                    </div>
+
+                    {#if testResult.title}
+                      <div class="text-[13px] font-semibold leading-snug">{testResult.title}</div>
+                    {/if}
+
+                    {#if testResult.items.length > 0}
+                      <ul class="flex flex-col gap-1">
+                        {#each testResult.items as item, idx (idx)}
+                          <li class="flex items-start gap-2">
+                            <span
+                              class="mt-0.5 inline-block h-3.5 w-3.5 shrink-0 rounded-[4px] border"
+                              style="border-color: var(--fg-dim)"
+                              aria-hidden="true"
+                            ></span>
+                            <span class="min-w-0 flex-1 leading-snug">{item.text}</span>
+                            {#if item.due}
+                              <span
+                                class="shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] font-medium"
+                                style={item.due < today
+                                  ? "background: var(--danger-soft); color: var(--danger-soft-fg)"
+                                  : item.due === today
+                                    ? "background: var(--bg-sel); color: var(--sel-fg)"
+                                    : "background: var(--bg-hover); color: var(--fg-dim)"}
+                              >
+                                {formatDueDate(item.due)}
+                              </span>
+                            {/if}
+                          </li>
+                        {/each}
+                      </ul>
+                    {:else}
+                      <div class="leading-relaxed" style="color: var(--fg)">
+                        {testResult.paragraphs.length > 0
+                          ? testResult.paragraphs.join("\n")
+                          : testResult.cleaned_text}
+                      </div>
+                    {/if}
+
+                    {#if previewFolder || testResult.tags.length > 0}
+                      <div class="flex flex-wrap items-center gap-1 pt-0.5">
+                        {#if previewFolder}
+                          <span class="rule-meta-chip">
+                            <FolderIcon size={11} />
+                            <span>{previewFolder}</span>
+                          </span>
+                        {/if}
+                        {#each testResult.tags as tag (tag)}
+                          <span class="rule-meta-chip">#{tag}</span>
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {:else}
+          <div class="px-3.5 py-3 text-xs" style="color: var(--fg-dim)">{t("common.loading")}</div>
+        {/if}
+      </div>
+
+      <!-- Card 3: Local ONNX Models -->
       <div class="mt-1 flex items-center justify-between gap-2 px-1">
         <span class="text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">
           {t("settings.voiceModelsCard")}
@@ -935,6 +1440,64 @@
   }
   .np-switch[aria-checked="true"]::after {
     transform: translateX(18px);
+  }
+  .np-switch:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .rule-icon-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    color: var(--fg-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .rule-icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+  .rule-meta-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 9999px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--fg-dim);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .preset-chip {
+    padding: 3px 9px;
+    border-radius: 9999px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .preset-chip:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+  }
+  .tester-input {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.8rem;
+    outline: none;
+  }
+  .tester-input:focus {
+    border-color: var(--accent);
   }
 
   .model-badge {

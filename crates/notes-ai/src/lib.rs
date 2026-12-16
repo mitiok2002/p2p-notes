@@ -1,5 +1,6 @@
 pub mod download;
 pub mod models;
+pub mod rules;
 pub mod stt;
 pub mod vad;
 pub mod wav;
@@ -9,6 +10,10 @@ pub use models::{
     active_model_id, delete_model, ensure_active_if_none, is_model_installed, list_models,
     model_dir, set_active_model, DownloadProgress, ModelCatalogEntry, ModelFileSpec,
     VoiceModelInfo, CATALOG, MODEL_ID_GIGAAM_V3, MODEL_ID_PARAKEET_V3,
+};
+pub use rules::{
+    apply_voice_rules, clean_speech, default_rules_config, load_rules, reset_rules, save_rules,
+    AppendMode, ParsedTaskItem, RuleAction, VoiceRule, VoiceRuleResult, VoiceRulesConfig,
 };
 pub use stt::{init_ort_dynamic_if_needed, LocalSttManager, SpeechBackend};
 pub use vad::{trim_silence, VadConfig, VadState, VadTracker};

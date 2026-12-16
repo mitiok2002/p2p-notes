@@ -726,7 +726,10 @@ pub fn run() {
             let device_name = std::env::var("NOTES_DEVICE_NAME").unwrap_or_else(|_| default_device_name());
             let db_key = platform::database_key(app.handle())?;
             let core = Core::open(&Config { data_dir, device_name, public_network: true, db_key })?;
-            app.manage(voice::VoiceManager::new(core.data_dir().join("models")));
+            app.manage(voice::VoiceManager::new(
+                core.data_dir().join("models"),
+                core.data_dir().join("voice_rules.json"),
+            ));
             app.manage(AppState { core: core.clone() });
             let handle = app.handle().clone();
             let mut events = core.subscribe();
@@ -892,6 +895,10 @@ pub fn run() {
             voice::voice_start,
             voice::voice_stop,
             voice::voice_cancel,
+            voice::voice_get_rules,
+            voice::voice_save_rules,
+            voice::voice_reset_rules,
+            voice::voice_test_rules,
             voice::set_note_source,
         ])
         .run(tauri::generate_context!())

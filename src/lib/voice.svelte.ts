@@ -8,10 +8,12 @@ import {
   type VoiceDownloadProgress,
   type VoiceModelInfo,
   type VoiceResult,
+  type VoiceRuleResult,
+  type VoiceRulesConfig,
   type VoiceStartResult,
 } from "./api";
 import { toast } from "./editor";
-import { t } from "./i18n";
+import { t, todayIso } from "./i18n";
 import { prefs } from "./prefs";
 
 export type VoiceStatus = "idle" | "recording" | "transcribing";
@@ -32,6 +34,7 @@ export type VoiceState = {
   modelDialogMode: "first-run" | "vault";
   capturingHotkey: boolean;
   startedFrom: VoiceStartOrigin | null;
+  rulesConfig: VoiceRulesConfig | null;
 };
 
 const BAR_COUNT = 11;
@@ -57,6 +60,7 @@ export const voiceState = $state<VoiceState>({
   modelDialogMode: "first-run",
   capturingHotkey: false,
   startedFrom: null,
+  rulesConfig: null,
 });
 
 export type VoiceCompleteHandler = (res: VoiceResult) => void | Promise<void>;
@@ -111,6 +115,47 @@ export async function refreshVoiceModels(): Promise<VoiceModelInfo[]> {
     return list;
   } catch {
     return voiceState.models;
+  }
+}
+
+export async function refreshVoiceRules(): Promise<VoiceRulesConfig | null> {
+  try {
+    const cfg = await api.voiceGetRules();
+    voiceState.rulesConfig = cfg;
+    return cfg;
+  } catch {
+    return voiceState.rulesConfig;
+  }
+}
+
+export async function saveVoiceRules(config: VoiceRulesConfig): Promise<VoiceRulesConfig | null> {
+  try {
+    const saved = await api.voiceSaveRules(config);
+    voiceState.rulesConfig = saved;
+    return saved;
+  } catch (e) {
+    window.dispatchEvent(new CustomEvent("notes-error", { detail: e }));
+    return null;
+  }
+}
+
+export async function resetVoiceRules(): Promise<VoiceRulesConfig | null> {
+  try {
+    const cfg = await api.voiceResetRules();
+    voiceState.rulesConfig = cfg;
+    return cfg;
+  } catch (e) {
+    window.dispatchEvent(new CustomEvent("notes-error", { detail: e }));
+    return null;
+  }
+}
+
+export async function testVoiceRules(text: string): Promise<VoiceRuleResult | null> {
+  try {
+    return await api.voiceTestRules(text, todayIso());
+  } catch (e) {
+    window.dispatchEvent(new CustomEvent("notes-error", { detail: e }));
+    return null;
   }
 }
 
@@ -315,7 +360,7 @@ export async function stopRecording(): Promise<void> {
   voiceState.status = "transcribing";
 
   try {
-    const res = await api.voiceStop(prefs.voiceSaveAudio, isVault);
+    const res = await api.voiceStop(prefs.voiceSaveAudio, isVault, todayIso());
     resetVoiceSession();
     if (res.text.trim() || res.attachment) {
       if (handler) await handler(res);
@@ -438,6 +483,7 @@ export function initVoice(): () => void {
   const unlisteners: UnlistenFn[] = [];
 
   void refreshVoiceModels();
+  void refreshVoiceRules();
 
   onVoiceLevel((level) => {
     if (cleaned || voiceState.status !== "recording") return;

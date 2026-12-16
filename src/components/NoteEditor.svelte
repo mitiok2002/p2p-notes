@@ -75,6 +75,7 @@
     vault = false,
     vaultStatus = null,
     pendingVoice = null,
+    pendingVoiceMode = "new",
     onconsumePendingVoice,
     onback,
     onerror,
@@ -92,6 +93,7 @@
     vault?: boolean;
     vaultStatus?: VaultStatus | null;
     pendingVoice?: VoiceResult | null;
+    pendingVoiceMode?: "new" | "append";
     onconsumePendingVoice?: () => void;
     onback: () => void;
     onerror: (e: unknown) => void;
@@ -261,9 +263,9 @@
   }
 
   const onVoiceInsert = (e: Event) => {
-    const detail = (e as CustomEvent<{ noteId: string; result: VoiceResult }>).detail;
+    const detail = (e as CustomEvent<{ noteId: string; result: VoiceResult; mode?: "inline" | "append" }>).detail;
     if (!detail || detail.noteId !== id || !session || inTrash) return;
-    insertVoiceResult(session.editor, detail.result);
+    insertVoiceResult(session.editor, detail.result, { mode: detail.mode ?? "inline" });
   };
 
   onMount(async () => {
@@ -315,8 +317,9 @@
   $effect(() => {
     if (session && pendingVoice && !inTrash) {
       const res = pendingVoice;
+      const mode = pendingVoiceMode;
       onconsumePendingVoice?.();
-      insertVoiceResult(session.editor, res, { asNewNote: true });
+      insertVoiceResult(session.editor, res, { mode });
     }
   });
 

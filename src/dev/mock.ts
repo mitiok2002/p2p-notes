@@ -4,15 +4,20 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { LoroDoc, LoroList, LoroMap, LoroText } from "loro-crdt";
 import type {
+  AppendMode,
   Folder,
   NoteChecklist,
   NoteCheckItem,
   NoteRow,
+  ParsedTaskItem,
   QuickTask,
   TagCount,
   VoiceDownloadProgress,
   VoiceModelInfo,
   VoiceResult,
+  VoiceRule,
+  VoiceRuleResult,
+  VoiceRulesConfig,
   VoiceStartResult,
 } from "../lib/api";
 import { todayIso } from "../lib/i18n";
@@ -318,6 +323,287 @@ const MOCK_TRANSCRIPTS = [
   "Идея для оффлайн поиска: индексировать голосовые заметки сразу после вставки в редактор.",
   "Надо не забыть взять переходник для розетки и распечатать бронь отеля.",
 ];
+
+function defaultVoiceRulesConfig(): VoiceRulesConfig {
+  return {
+    version: 2,
+    enabled: true,
+    clean_fillers: true,
+    keep_raw_transcript: false,
+    rules: [
+      {
+        id: "shopping",
+        name: "Список покупок",
+        enabled: true,
+        builtin: true,
+        triggers: ["список покупок", "в список покупок", "купить", "покупки", "shopping list", "groceries", "buy"],
+        action: "checklist",
+        append_mode: "append_matching",
+        default_title: "Список покупок",
+        target_folder: null,
+        tags: ["покупки"],
+        keep_raw: false,
+      },
+      {
+        id: "continue_list",
+        name: "Продолжить список",
+        enabled: true,
+        builtin: true,
+        triggers: [
+          "продолжить список",
+          "продолжи список",
+          "дополнить список",
+          "дополни список",
+          "добавить в список",
+          "добавь в список",
+          "ещё в список",
+          "еще в список",
+          "continue list",
+          "add to list",
+          "append to list",
+        ],
+        action: "checklist",
+        append_mode: "append_last",
+        default_title: null,
+        target_folder: null,
+        tags: [],
+        keep_raw: false,
+      },
+      {
+        id: "tasks",
+        name: "Задачи",
+        enabled: true,
+        builtin: true,
+        triggers: ["задача", "задачи", "напомни", "todo", "task", "tasks", "remind me"],
+        action: "tasks",
+        append_mode: "always_new",
+        default_title: "Задачи",
+        target_folder: null,
+        tags: ["задачи"],
+        keep_raw: false,
+      },
+      {
+        id: "idea",
+        name: "Идея",
+        enabled: true,
+        builtin: true,
+        triggers: ["идея", "мысль", "заметка", "idea", "note"],
+        action: "note",
+        append_mode: "always_new",
+        default_title: null,
+        target_folder: null,
+        tags: ["идея"],
+        keep_raw: false,
+      },
+    ],
+  };
+}
+
+let voiceRulesConfig: VoiceRulesConfig = defaultVoiceRulesConfig();
+
+function cloneRulesConfig(cfg: VoiceRulesConfig): VoiceRulesConfig {
+  return {
+    ...cfg,
+    rules: cfg.rules.map((r) => ({
+      ...r,
+      triggers: [...r.triggers],
+      tags: [...r.tags],
+    })),
+  };
+}
+
+function sanitizeAppendMode(raw: unknown): AppendMode {
+  return raw === "append_matching" || raw === "append_last" ? raw : "always_new";
+}
+
+function sanitizeRulesConfig(raw: VoiceRulesConfig): VoiceRulesConfig {
+  return {
+    version: Number(raw.version) || 2,
+    enabled: Boolean(raw.enabled),
+    clean_fillers: Boolean(raw.clean_fillers),
+    keep_raw_transcript: Boolean(raw.keep_raw_transcript),
+    rules: (raw.rules ?? [])
+      .map((r) => {
+        const triggers = (r.triggers ?? []).map((s) => s.trim()).filter(Boolean);
+        const tags = [...new Set((r.tags ?? []).map((s) => s.trim().replace(/^#+/, "")).filter(Boolean))];
+        return {
+          id: String(r.id || crypto.randomUUID()),
+          name: String(r.name || "").trim(),
+          enabled: Boolean(r.enabled),
+          builtin: Boolean(r.builtin),
+          triggers,
+          action: r.action === "checklist" || r.action === "tasks" || r.action === "note" ? r.action : "note",
+          append_mode: sanitizeAppendMode(r.append_mode),
+          default_title: r.default_title?.trim() || null,
+          target_folder: r.target_folder?.trim() || null,
+          tags,
+          keep_raw: Boolean(r.keep_raw),
+        } satisfies VoiceRule;
+      })
+      .filter((r) => r.name.length > 0 && r.triggers.length > 0),
+  };
+}
+
+function shiftMockIsoDate(baseIso: string, offsetDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(baseIso);
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date();
+  if (offsetDays !== 0) d.setDate(d.getDate() + offsetDays);
+  const y = d.getFullYear();
+  const mon = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${mon}-${day}`;
+}
+
+function cleanMockFillers(input: string): string {
+  let s = input
+    .replace(/(^|[\s,.:;!?])(?:ну|короче|типа|как\s+бы|вот|ээ+|мм+|um+|uh+|you\s+know)(?=$|[\s,.:;!?])/gi, "$1")
+    .replace(/\s*,\s*,+/g, ", ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^\s*[,;:\-—]+\s*/, "")
+    .replace(/\s+([,.;!?])/g, "$1")
+    .trim();
+  if (s) s = s.charAt(0).toUpperCase() + s.slice(1);
+  return s;
+}
+
+function extractMockDue(segment: string, baseToday: string): { text: string; due: string | null } {
+  let due: string | null = null;
+  let s = segment;
+  const rules: [RegExp, number][] = [
+    [/(?:^|\s)(?:на\s+)?послезавтра(?=$|[\s.,!?;:])/gi, 2],
+    [/(?:^|\s)(?:на\s+|for\s+)?(?:завтра|tomorrow)(?=$|[\s.,!?;:])/gi, 1],
+    [/(?:^|\s)(?:на\s+|for\s+)?(?:сегодня|today)(?=$|[\s.,!?;:])/gi, 0],
+  ];
+  for (const [re, offset] of rules) {
+    if (re.test(s)) {
+      due = shiftMockIsoDate(baseToday, offset);
+      s = s.replace(re, " ");
+      break;
+    }
+  }
+  s = s.replace(/\s{2,}/g, " ").replace(/^[\s,:\-—]+|[\s,]+$/g, "").trim();
+  return { text: s || segment.trim(), due };
+}
+
+function evaluateMockVoiceRules(rawText: string, baseToday: string): VoiceRuleResult {
+  const raw_text = rawText.trim();
+  const cfg = voiceRulesConfig;
+  if (!cfg.enabled) {
+    return {
+      rule_id: null,
+      rule_name: null,
+      action: null,
+      append_mode: "always_new",
+      title: null,
+      paragraphs: raw_text ? [raw_text] : [],
+      items: [],
+      target_folder: null,
+      tags: [],
+      raw_text,
+      cleaned_text: raw_text,
+      keep_raw: false,
+    };
+  }
+
+  const cleanedAll = cfg.clean_fillers ? cleanMockFillers(raw_text) : raw_text;
+  const lower = cleanedAll.toLowerCase();
+
+  let matchedRule: VoiceRule | null = null;
+  let matchedLen = 0;
+  for (const rule of cfg.rules) {
+    if (!rule.enabled) continue;
+    for (const trig of rule.triggers) {
+      const tLow = trig.trim().toLowerCase();
+      if (!tLow) continue;
+      if (lower === tLow || (lower.startsWith(tLow) && /^[\s:.,\-—!?]/.test(lower.slice(tLow.length)))) {
+        if (tLow.length > matchedLen) {
+          matchedRule = rule;
+          matchedLen = tLow.length;
+        }
+      }
+    }
+  }
+
+  if (!matchedRule) {
+    return {
+      rule_id: null,
+      rule_name: null,
+      action: null,
+      append_mode: "always_new",
+      title: null,
+      paragraphs: cleanedAll ? [cleanedAll] : [],
+      items: [],
+      target_folder: null,
+      tags: [],
+      raw_text,
+      cleaned_text: cleanedAll,
+      keep_raw: cfg.keep_raw_transcript,
+    };
+  }
+
+  let remainder = cleanedAll.slice(matchedLen).replace(/^[\s:.,\-—]+/, "").trim();
+  const keep_raw = cfg.keep_raw_transcript || matchedRule.keep_raw;
+
+  if (matchedRule.action === "checklist" || matchedRule.action === "tasks") {
+    let defaultDue: string | null = null;
+    const colonIdx = remainder.indexOf(":");
+    if (colonIdx > 0 && colonIdx < 32) {
+      const mod = extractMockDue(remainder.slice(0, colonIdx), baseToday);
+      if (mod.due) {
+        defaultDue = mod.due;
+        remainder = remainder.slice(colonIdx + 1).trim();
+      }
+    }
+
+    const bodyClean = cfg.clean_fillers ? cleanMockFillers(remainder) : remainder;
+    const parts = bodyClean
+      .split(/\s*(?:,|;|\n|\s+и\s+|\s+and\s+|\s+а\s+ещё\s+)\s*/i)
+      .map((p) => p.replace(/[.]+$/, "").trim())
+      .filter(Boolean);
+
+    const items: ParsedTaskItem[] = parts.map((p) => {
+      const parsed = extractMockDue(p, baseToday);
+      const txt = parsed.text ? parsed.text.charAt(0).toUpperCase() + parsed.text.slice(1) : p;
+      return { text: txt, due: parsed.due ?? defaultDue };
+    });
+
+    return {
+      rule_id: matchedRule.id,
+      rule_name: matchedRule.name,
+      action: matchedRule.action,
+      append_mode: matchedRule.append_mode,
+      title: matchedRule.default_title || matchedRule.name,
+      paragraphs: [],
+      items,
+      target_folder: matchedRule.target_folder,
+      tags: [...matchedRule.tags],
+      raw_text,
+      cleaned_text: bodyClean || cleanedAll,
+      keep_raw,
+    };
+  }
+
+  const noteBody = (cfg.clean_fillers ? cleanMockFillers(remainder) : remainder) || cleanedAll;
+  const paragraphs = noteBody
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  return {
+    rule_id: matchedRule.id,
+    rule_name: matchedRule.name,
+    action: matchedRule.action,
+    append_mode: matchedRule.append_mode,
+    title: matchedRule.default_title || null,
+    paragraphs,
+    items: [],
+    target_folder: matchedRule.target_folder,
+    tags: [...matchedRule.tags],
+    raw_text,
+    cleaned_text: noteBody,
+    keep_raw,
+  };
+}
 
 function buildMockWav(durationSecs = 1.2): Uint8Array {
   const sampleRate = 16000;
@@ -1058,11 +1344,13 @@ mockIPC(async (cmd, args: any) => {
           mime: "audio/wav",
         };
       }
+      const baseToday = String(args.todayIso || todayIso());
       return {
         text,
         duration_ms,
         model_id: active.id,
         attachment,
+        structured: evaluateMockVoiceRules(text, baseToday),
       } satisfies VoiceResult;
     }
 
@@ -1070,6 +1358,24 @@ mockIPC(async (cmd, args: any) => {
       voiceRecording = false;
       stopMockVoiceTimers();
       return null;
+
+    case "voice_get_rules":
+      return cloneRulesConfig(voiceRulesConfig);
+
+    case "voice_save_rules": {
+      voiceRulesConfig = sanitizeRulesConfig(args.config as VoiceRulesConfig);
+      return cloneRulesConfig(voiceRulesConfig);
+    }
+
+    case "voice_reset_rules": {
+      voiceRulesConfig = defaultVoiceRulesConfig();
+      return cloneRulesConfig(voiceRulesConfig);
+    }
+
+    case "voice_test_rules": {
+      const baseToday = String(args.todayIso || todayIso());
+      return evaluateMockVoiceRules(String(args.text ?? ""), baseToday);
+    }
 
     case "set_note_source": {
       const store = args.vault ? vnotes : notes;
