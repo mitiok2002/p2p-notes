@@ -60,8 +60,16 @@
     sampleFont: string;
   }[] = [
     { value: "sans", labelKey: "settings.fontSans", sampleFont: "var(--font-sans)" },
-    { value: "serif", labelKey: "settings.fontSerif", sampleFont: '"New York", Georgia, "Charter", serif' },
-    { value: "mono", labelKey: "settings.fontMono", sampleFont: 'ui-monospace, "SF Mono", Menlo, monospace' },
+    {
+      value: "serif",
+      labelKey: "settings.fontSerif",
+      sampleFont: '"New York", Georgia, "Charter", "Times New Roman", serif',
+    },
+    {
+      value: "mono",
+      labelKey: "settings.fontMono",
+      sampleFont: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
+    },
   ];
 </script>
 
@@ -214,6 +222,7 @@
                 type="button"
                 class="inline-flex items-center gap-0.5 text-xs font-medium"
                 style="color: var(--accent-strong)"
+                aria-expanded={notesOpen}
                 onclick={() => (notesOpen = !notesOpen)}
               >
                 {#if notesOpen}
@@ -247,26 +256,12 @@
                   {t("update.installing")}
                 {/if}
               </div>
-              <div
-                class="h-1.5 w-full overflow-hidden rounded-full"
-                style="background: var(--border)"
-                role="progressbar"
-                aria-valuenow={progressPct ?? undefined}
-                aria-valuemin={0}
-                aria-valuemax={100}
-              >
-                <div
-                  class="h-full rounded-full transition-all duration-150 {updater.status !== 'downloading' ||
-                  progressPct === null
-                    ? 'animate-pulse'
-                    : ''}"
-                  style="background: var(--accent); width: {updater.status === 'downloading'
-                    ? progressPct !== null
-                      ? `${progressPct}%`
-                      : '45%'
-                    : '100%'}"
-                ></div>
-              </div>
+              <progress
+                class="np-progress"
+                value={updater.status === "downloading" && progressPct !== null ? progressPct : undefined}
+                max={100}
+                aria-label={t("update.section")}
+              ></progress>
             </div>
           {:else if updater.status === "permission-needed"}
             <p class="mt-2 text-xs leading-relaxed" role="status" aria-live="polite" style="color: var(--warn-soft-fg)">

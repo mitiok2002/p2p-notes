@@ -4,6 +4,7 @@ const ru = {
   // App & common
   "app.name": "Notes P2P",
   "app.emptyPrompt": "Выберите заметку или создайте новую",
+  "app.emptyHint": "Создайте новую заметку или выберите из списка слева",
   "common.back": "Назад",
   "common.cancel": "Отмена",
   "common.confirm": "Подтвердить",
@@ -78,6 +79,9 @@ const ru = {
 
   // NoteEditor
   "editor.placeholder": "Начните писать…",
+  "editor.undo": "Отменить",
+  "editor.redo": "Повторить",
+  "editor.toolbar": "Панель форматирования",
   "editor.heading": "Заголовок",
   "editor.bold": "Жирный (⌘B)",
   "editor.italic": "Курсив (⌘I)",
@@ -116,7 +120,7 @@ const ru = {
   "editor.createTagPrompt": "Создать «#{tag}»",
   "editor.noTagsYet": "Тегов пока нет",
   "editor.noMatchingTags": "Подходящих тегов нет",
-  "editor.removeTag": "Удалить тег",
+  "editor.removeTag": "Убрать тег #{tag}",
   "calendar.prevMonth": "Предыдущий месяц",
   "calendar.nextMonth": "Следующий месяц",
   "editor.appearance": "Шрифт и тема",
@@ -239,6 +243,9 @@ const ru = {
   "devices.scanQr": "Сканировать QR",
   "devices.scanningQr": "Сканирование…",
   "devices.connected": "Готово: подключено к «{host}». Заметки начнут синхронизироваться.",
+  "devices.saved": "Сохранено",
+  "devices.copyId": "Копировать ID",
+  "devices.disconnectNamed": "Отключить {name}",
 
   // VaultGate
   "vault.title": "Сейф",
@@ -296,6 +303,9 @@ const ru = {
   "vault.bioPromptEnableTouchId": "Включить Touch ID",
   "vault.bioPromptEnableFingerprint": "Включить отпечаток",
   "vault.bioPromptLater": "Не сейчас",
+  "vault.minLenHint": "Минимум 8 символов",
+  "vault.showPassword": "Показать пароль",
+  "vault.hidePassword": "Скрыть пароль",
 
   // VaultSettings
   "vset.title": "Настройки сейфа",
@@ -358,6 +368,7 @@ const ru = {
   "vset.restoreHint": "Данные из копии добавятся к текущим; ничего не удаляется.",
   "vset.pickBackup": "Выбрать файл копии…",
   "vset.restoredSummary": "Восстановлено: документов {docs}, записей сейфа {vault_packets}, файлов {blobs} ({size}).",
+  "vset.advanced": "Дополнительные действия",
 };
 
 export type I18nKey = keyof typeof ru;
@@ -366,6 +377,7 @@ const en: Record<I18nKey, string> = {
   // App & common
   "app.name": "Notes P2P",
   "app.emptyPrompt": "Select a note or create a new one",
+  "app.emptyHint": "Create a new note or choose one from the list",
   "common.back": "Back",
   "common.cancel": "Cancel",
   "common.confirm": "Confirm",
@@ -440,6 +452,9 @@ const en: Record<I18nKey, string> = {
 
   // NoteEditor
   "editor.placeholder": "Start writing…",
+  "editor.undo": "Undo",
+  "editor.redo": "Redo",
+  "editor.toolbar": "Formatting toolbar",
   "editor.heading": "Heading",
   "editor.bold": "Bold (⌘B)",
   "editor.italic": "Italic (⌘I)",
@@ -478,7 +493,7 @@ const en: Record<I18nKey, string> = {
   "editor.createTagPrompt": "Create “#{tag}”",
   "editor.noTagsYet": "No tags yet",
   "editor.noMatchingTags": "No matching tags",
-  "editor.removeTag": "Remove tag",
+  "editor.removeTag": "Remove tag #{tag}",
   "calendar.prevMonth": "Previous month",
   "calendar.nextMonth": "Next month",
   "editor.appearance": "Font & theme",
@@ -601,6 +616,9 @@ const en: Record<I18nKey, string> = {
   "devices.scanQr": "Scan QR",
   "devices.scanningQr": "Scanning…",
   "devices.connected": "Connected to “{host}”. Notes will start syncing.",
+  "devices.saved": "Saved",
+  "devices.copyId": "Copy ID",
+  "devices.disconnectNamed": "Disconnect {name}",
 
   // VaultGate
   "vault.title": "Vault",
@@ -658,6 +676,9 @@ const en: Record<I18nKey, string> = {
   "vault.bioPromptEnableTouchId": "Enable Touch ID",
   "vault.bioPromptEnableFingerprint": "Enable fingerprint",
   "vault.bioPromptLater": "Not now",
+  "vault.minLenHint": "At least 8 characters",
+  "vault.showPassword": "Show password",
+  "vault.hidePassword": "Hide password",
 
   // VaultSettings
   "vset.title": "Vault Settings",
@@ -720,6 +741,7 @@ const en: Record<I18nKey, string> = {
   "vset.restoreHint": "Backup data is merged with your current data; nothing is deleted.",
   "vset.pickBackup": "Choose backup file…",
   "vset.restoredSummary": "Restored: {docs} documents, {vault_packets} vault records, {blobs} files ({size}).",
+  "vset.advanced": "Advanced options",
 };
 
 export function t(key: I18nKey, vars?: Record<string, string | number>): string {

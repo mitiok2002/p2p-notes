@@ -8,6 +8,7 @@
     ExternalLink,
     FileText,
     Inbox,
+    Menu,
     Pencil,
     Plus,
     Settings,
@@ -25,6 +26,7 @@
 
   let {
     narrow,
+    showDrawerToggle = false,
     pane = "list",
     tick = 0,
     hasUpdate = false,
@@ -37,6 +39,7 @@
     oncountsChanged,
   }: {
     narrow: boolean;
+    showDrawerToggle?: boolean;
     pane?: "list" | "editor";
     tick?: number;
     hasUpdate?: boolean;
@@ -368,6 +371,17 @@
       style="background: var(--bg-list); border-color: var(--border)"
     >
       <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
+        {#if showDrawerToggle}
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label={t("nav.folders")}
+            title={t("nav.folders")}
+            onclick={() => onbackToSidebar?.()}
+          >
+            <Menu size={18} />
+          </button>
+        {/if}
         <h1 class="flex-1 truncate text-base font-semibold">{t("tasks.title")}</h1>
       </header>
 

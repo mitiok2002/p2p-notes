@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { X } from "@lucide/svelte";
+  import { FileText, X } from "@lucide/svelte";
   import {
     api,
     onCoreEvent,
@@ -49,7 +49,9 @@
   let hasHistoryTrap = $state(false);
   let programmaticBack = $state(false);
   const narrowQuery = window.matchMedia("(max-width: 759px)");
+  const mediumQuery = window.matchMedia("(min-width: 760px) and (max-width: 1023px)");
   let narrow = $state(narrowQuery.matches);
+  let medium = $state(mediumQuery.matches);
 
   // remote changes for the open note
   let remote = $state<{ id: string; data: string; n: number } | null>(null);
@@ -242,11 +244,17 @@
   onMount(() => {
     const stopUpdater = initUpdater();
     narrow = narrowQuery.matches;
+    medium = mediumQuery.matches;
     const onNarrowChange = (e: MediaQueryListEvent) => {
       narrow = e.matches;
-      if (!e.matches) drawerOpen = false;
+      if (!e.matches && !medium) drawerOpen = false;
+    };
+    const onMediumChange = (e: MediaQueryListEvent) => {
+      medium = e.matches;
+      if (!e.matches && !narrow) drawerOpen = false;
     };
     narrowQuery.addEventListener("change", onNarrowChange);
+    mediumQuery.addEventListener("change", onMediumChange);
     const onPop = () => {
       if (programmaticBack) {
         programmaticBack = false;
@@ -312,6 +320,7 @@
       stopUpdater();
       clearInterval(devicesTimer);
       narrowQuery.removeEventListener("change", onNarrowChange);
+      mediumQuery.removeEventListener("change", onMediumChange);
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("notes-toast", onToast);
@@ -485,7 +494,7 @@
 
   function handleGlobalKeydown(e: KeyboardEvent) {
     onActivity();
-    if (e.key === "Escape" && drawerOpen && !document.querySelector("dialog[open]")) {
+    if (e.key === "Escape" && (narrow || medium) && drawerOpen && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       drawerOpen = false;
       return;
@@ -537,7 +546,7 @@
 
 <div class="flex h-full w-full flex-col overflow-hidden">
   <div class="flex min-h-0 flex-1 overflow-hidden">
-    {#if !narrow}
+    {#if !narrow && !medium}
       <Sidebar
         {folders}
         {tags}
@@ -565,6 +574,7 @@
       {#if !narrow || pane === "list" || pane === "editor"}
         <TasksView
           {narrow}
+          showDrawerToggle={narrow || medium}
           pane={pane === "editor" ? "editor" : "list"}
           tick={tasksTick}
           hasUpdate={Boolean(updater.available)}
@@ -594,6 +604,7 @@
           {activeTag}
           {title}
           {narrow}
+          showDrawerToggle={narrow || medium}
           trash={view.kind === "trash" || (inVault && vaultTrash)}
           hasUpdate={Boolean(updater.available)}
           vault={inVault
@@ -633,11 +644,21 @@
       {#if !narrow || pane === "editor" || view.kind === "devices" || gateShown}
         <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
           {#if view.kind === "devices"}
-            <Devices {info} {narrow} tick={devicesTick} onback={back} onerror={showError} />
+            <Devices
+              {info}
+              {narrow}
+              showDrawerToggle={medium}
+              onopenDrawer={() => (drawerOpen = true)}
+              tick={devicesTick}
+              onback={back}
+              onerror={showError}
+            />
           {:else if gateShown && vault}
             <VaultGate
               status={vault}
               {narrow}
+              showDrawerToggle={medium}
+              onopenDrawer={() => (drawerOpen = true)}
               onback={back}
               hold={(on) => (gateHold = on)}
               onopened={async () => {
@@ -682,6 +703,22 @@
                 }}
               />
             {/key}
+          {:else if !narrow}
+            <div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+              <FileText size={32} style="color: var(--fg-dim); opacity: 0.6" />
+              <div class="flex flex-col gap-1">
+                <p class="text-sm font-medium" style="color: var(--fg)">{t("app.emptyPrompt")}</p>
+                <p class="text-xs" style="color: var(--fg-dim)">{t("app.emptyHint")}</p>
+              </div>
+              <button
+                type="button"
+                class="mt-1 inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                style="background: var(--accent); color: var(--accent-fg)"
+                onclick={newNote}
+              >
+                + {t("nav.newNote")}
+              </button>
+            </div>
           {:else}
             <div class="flex flex-1 items-center justify-center text-sm" style="color: var(--fg-dim)">
               {t("app.emptyPrompt")}
@@ -703,7 +740,7 @@
   {/if}
 </div>
 
-{#if narrow && drawerOpen}
+{#if (narrow || medium) && drawerOpen}
   <div
     class="np-drawer-backdrop"
     role="presentation"
@@ -711,7 +748,13 @@
       if (e.target === e.currentTarget) drawerOpen = false;
     }}
   >
-    <div class="np-drawer-panel" role="dialog" aria-modal="true" aria-label={t("sidebar.folders")}>
+    <div
+      class="np-drawer-panel"
+      style={medium && !narrow ? "width: 15rem" : undefined}
+      role="dialog"
+      aria-modal="true"
+      aria-label={narrow ? t("sidebar.folders") : t("app.name")}
+    >
       <Sidebar
         {folders}
         {tags}
@@ -721,7 +764,7 @@
         {view}
         {activeTag}
         {narrow}
-        drawer={true}
+        drawer={narrow}
         vaultOpen={vault?.unlocked ?? false}
         hasUpdate={Boolean(updater.available)}
         onselect={(v) => {

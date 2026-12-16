@@ -26,6 +26,7 @@
     activeTag = null,
     title,
     narrow,
+    showDrawerToggle = false,
     trash,
     query = $bindable(),
     selected,
@@ -46,6 +47,7 @@
     activeTag?: string | null;
     title: string;
     narrow: boolean;
+    showDrawerToggle?: boolean;
     trash: boolean;
     query: string;
     selected: string | null;
@@ -287,7 +289,7 @@
 </script>
 
 <section
-  class="safe-top relative flex h-full flex-col border-r {narrow ? 'w-full' : 'w-80 shrink-0'}"
+  class="safe-top relative flex h-full flex-col border-r {narrow ? 'w-full' : showDrawerToggle ? 'w-72 shrink-0' : 'w-80 shrink-0'}"
   style="background: var(--bg-list); border-color: var(--border)"
 >
   <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
@@ -389,6 +391,17 @@
         </button>
       </div>
     {:else}
+      {#if showDrawerToggle}
+        <button
+          type="button"
+          class="btn"
+          aria-label={t("nav.folders")}
+          title={t("nav.folders")}
+          onclick={() => onopenDrawer?.()}
+        >
+          <Menu size={18} />
+        </button>
+      {/if}
       <h1 class="flex-1 truncate text-base font-semibold">{title}</h1>
       {#if vault}
         <button

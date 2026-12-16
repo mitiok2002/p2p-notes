@@ -846,6 +846,69 @@ dialog.np-dialog.np-dialog-fullscreen {
   }
 }
 
+/* native meter & progress */
+meter.np-meter {
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  overflow: hidden;
+  display: block;
+  border: none;
+  background: var(--bg-hover);
+}
+meter.np-meter::-webkit-meter-bar {
+  background: var(--bg-hover);
+  border-radius: 9999px;
+  border: none;
+}
+meter.np-meter::-webkit-meter-optimum-value {
+  background: var(--ok);
+  border-radius: 9999px;
+}
+meter.np-meter::-webkit-meter-suboptimum-value {
+  background: var(--warn);
+  border-radius: 9999px;
+}
+meter.np-meter::-webkit-meter-even-less-good-value {
+  background: var(--danger);
+  border-radius: 9999px;
+}
+meter.np-meter::-moz-meter-bar {
+  background: var(--ok);
+  border-radius: 9999px;
+}
+meter.np-meter:-moz-meter-sub-optimum::-moz-meter-bar {
+  background: var(--warn);
+}
+meter.np-meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
+  background: var(--danger);
+}
+
+progress.np-progress {
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  overflow: hidden;
+  display: block;
+  appearance: none;
+  border: none;
+  background: var(--border);
+  accent-color: var(--accent);
+}
+progress.np-progress::-webkit-progress-bar {
+  background: var(--border);
+  border-radius: 9999px;
+}
+progress.np-progress::-webkit-progress-value {
+  background: var(--accent);
+  border-radius: 9999px;
+  transition: width 150ms;
+}
+progress.np-progress::-moz-progress-bar {
+  background: var(--accent);
+  border-radius: 9999px;
+}
+
 /* printable recovery sheet */
 #np-print-sheet {
   display: none;
