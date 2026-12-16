@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { Selection } from "@tiptap/pm/state";
   import {
     Bold,
     Check,
@@ -18,14 +19,17 @@
     ListChecks,
     ListOrdered,
     Lock,
+    MoreHorizontal,
     Paperclip,
     Pin,
     PinOff,
     Plus,
     Quote,
+    Redo2,
     RotateCcw,
     SquareCode,
     Trash2,
+    Undo2,
     Unlink,
     X,
   } from "@lucide/svelte";
@@ -41,6 +45,8 @@
   } from "../lib/api";
   import {
     addFiles,
+    editorRedo,
+    editorUndo,
     getActiveLinkInfo,
     insertSecret,
     openExternalUrl,
@@ -49,7 +55,9 @@
     type LinkEditInfo,
     type NoteSession,
   } from "../lib/editor";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { t } from "../lib/i18n";
+  import ModalDialog from "./ModalDialog.svelte";
 
   let {
     id,
@@ -87,10 +95,15 @@
   let fileInput = $state<HTMLInputElement>()!;
   let session = $state<NoteSession | null>(null);
   let loading = $state(true);
-  // bumps on every transaction so toolbar active states & completed task count refresh
-  let tick = $state(0);
+  // bumps on transactions (coalesced per microtask) so doc-derived counts & active marks refresh cleanly
+  let docTick = $state(0);
+  let selTick = $state(0);
+  let pendingDocTick = false;
+  let pendingSelTick = false;
+  let tickQueued = false;
   let lastRemote = 0;
   let hideCompleted = $state(false);
+  let canvasTapStart: { x: number; y: number } | null = null;
 
   // Link popover state
   let linkPopover = $state<LinkEditInfo | null>(null);
@@ -103,9 +116,38 @@
   let movingToVault = $state(false);
 
   // Tag picker state
-  let addingTag = $state(false);
+  let tagPickerOpen = $state(false);
   let tagInput = $state("");
   let tagInputEl = $state<HTMLInputElement | null>(null);
+
+  // Mobile overflow menu state
+  let noteMenuEl: HTMLElement | undefined = $state();
+  let noteMenuBtn: HTMLButtonElement | undefined = $state();
+  let noteMenuOpen = $state(false);
+  let noteMenuPos = $state({ top: 52, right: 8 });
+  let wasNoteMenuOpenOnPointerDown = false;
+
+  function toggleNoteMenu() {
+    if (wasNoteMenuOpenOnPointerDown) {
+      wasNoteMenuOpenOnPointerDown = false;
+      return;
+    }
+    if (!noteMenuEl) return;
+    if (noteMenuBtn) {
+      const rect = noteMenuBtn.getBoundingClientRect();
+      noteMenuPos = {
+        top: Math.round(rect.bottom + 6),
+        right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+      };
+    }
+    noteMenuEl.togglePopover();
+  }
+
+  function closeNoteMenu() {
+    if (noteMenuEl?.matches(":popover-open")) {
+      noteMenuEl.hidePopover();
+    }
+  }
 
   const normQuery = $derived(tagInput.trim().replace(/^#+/, "").toLowerCase());
 
@@ -170,7 +212,7 @@
 
   // Count checked taskItems in live doc
   const completedCount = $derived.by(() => {
-    tick;
+    docTick;
     if (!session) return 0;
     let count = 0;
     session.editor.state.doc.descendants((node) => {
@@ -203,8 +245,31 @@
         isVault: vault,
         onLinkClick: openLinkEditor,
       });
-      session.editor.on("transaction", () => queueMicrotask(() => tick++));
-      session.editor.setEditable(!inTrash);
+      session.editor.on("transaction", ({ transaction }) => {
+        if (transaction.docChanged) {
+          pendingDocTick = true;
+          pendingSelTick = true;
+        } else if (transaction.selectionSet || transaction.storedMarksSet) {
+          pendingSelTick = true;
+        } else {
+          return;
+        }
+        if (!tickQueued) {
+          tickQueued = true;
+          queueMicrotask(() => {
+            tickQueued = false;
+            if (pendingDocTick) {
+              pendingDocTick = false;
+              docTick++;
+            }
+            if (pendingSelTick) {
+              pendingSelTick = false;
+              selTick++;
+            }
+          });
+        }
+      });
+      if (session.editor.isEditable !== !inTrash) session.editor.setEditable(!inTrash);
       if (!row?.title && !inTrash) session.editor.commands.focus("end");
     } catch (e) {
       onerror(e);
@@ -222,17 +287,52 @@
   });
   $effect(() => {
     id;
-    addingTag = false;
+    tagPickerOpen = false;
     tagInput = "";
+    closeNoteMenu();
   });
   $effect(() => {
-    session?.editor.setEditable(!inTrash);
+    if (session && session.editor.isEditable !== !inTrash) {
+      session.editor.setEditable(!inTrash);
+    }
   });
 
   const is = (name: string, attrs?: Record<string, unknown>) => {
-    tick;
+    selTick;
     return session?.editor.isActive(name, attrs) ?? false;
   };
+
+  function handleCanvasPointerDown(e: PointerEvent) {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".note-editor, button, a, input, select, textarea, dialog, .editor-status-bar")) {
+      canvasTapStart = null;
+      return;
+    }
+    canvasTapStart = { x: e.clientX, y: e.clientY };
+  }
+
+  function handleCanvasClick(e: MouseEvent) {
+    const start = canvasTapStart;
+    canvasTapStart = null;
+    if (!start || !session || inTrash) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) return;
+
+    const editorEl = host?.querySelector(".note-editor") as HTMLElement | null;
+    if (!editorEl) return;
+    const rect = editorEl.getBoundingClientRect();
+    const view = session.editor.view;
+    const clampedX = Math.max(rect.left + 4, Math.min(e.clientX, Math.max(rect.left + 4, rect.right - 4)));
+    const hit = e.clientY >= rect.bottom - 4 ? null : view.posAtCoords({ left: clampedX, top: e.clientY });
+    const sel = hit
+      ? Selection.near(view.state.doc.resolve(hit.pos))
+      : Selection.atEnd(view.state.doc);
+    const domSel = window.getSelection();
+    if (domSel && !domSel.isCollapsed) {
+      domSel.removeAllRanges();
+    }
+    view.dispatch(view.state.tr.setSelection(sel));
+    view.focus();
+  }
   const chain = () => session!.editor.chain().focus();
 
   async function pickFiles(e: Event) {
@@ -364,16 +464,72 @@
   }
 
   function closeTagPicker() {
-    addingTag = false;
+    tagPickerOpen = false;
     tagInput = "";
   }
 
   function clampPopover(el: HTMLElement) {
-    const rect = el.getBoundingClientRect();
-    const overflow = rect.right - (window.innerWidth - 8);
-    if (overflow > 0) {
-      el.style.left = `${Math.max(-rect.left + 8, -overflow)}px`;
-    }
+    const adjust = () => {
+      const anchor = el.parentElement;
+      if (!anchor) return;
+      const vv = window.visualViewport;
+      const vvLeft = vv?.offsetLeft ?? 0;
+      const vvTop = vv?.offsetTop ?? 0;
+      const vvW = vv?.width ?? window.innerWidth;
+      const vvH = vv?.height ?? window.innerHeight;
+      const pad = 8;
+
+      el.style.left = "0px";
+      el.style.right = "auto";
+      el.style.top = "auto";
+      el.style.bottom = "calc(100% + 6px)";
+      el.style.maxHeight = "";
+
+      const aRect = anchor.getBoundingClientRect();
+      const popW = el.offsetWidth;
+      const popH = el.offsetHeight;
+
+      const minLeft = vvLeft + pad;
+      const maxLeft = Math.max(minLeft, vvLeft + vvW - popW - pad);
+      const targetLeft = Math.max(minLeft, Math.min(aRect.left, maxLeft));
+      el.style.left = `${Math.round(targetLeft - aRect.left)}px`;
+
+      const spaceAbove = aRect.top - (vvTop + pad) - 6;
+      const spaceBelow = vvTop + vvH - pad - aRect.bottom - 6;
+      if (popH > spaceAbove && spaceBelow > spaceAbove) {
+        el.style.bottom = "auto";
+        el.style.top = "calc(100% + 6px)";
+        if (spaceBelow < popH) {
+          el.style.maxHeight = `${Math.max(120, Math.floor(spaceBelow))}px`;
+        }
+      } else if (popH > spaceAbove) {
+        el.style.maxHeight = `${Math.max(120, Math.floor(spaceAbove))}px`;
+      }
+
+      const rectAfter = el.getBoundingClientRect();
+      if (rectAfter.top < vvTop + pad) {
+        el.style.bottom = "auto";
+        el.style.top = `${Math.round(vvTop + pad - aRect.top)}px`;
+      }
+      const rectAfter2 = el.getBoundingClientRect();
+      const bottomOverflow = rectAfter2.bottom - (vvTop + vvH - pad);
+      if (bottomOverflow > 0) {
+        el.style.bottom = "auto";
+        el.style.top = `${Math.round(rectAfter2.top - bottomOverflow - aRect.top)}px`;
+      }
+    };
+
+    adjust();
+    window.addEventListener("resize", adjust);
+    window.visualViewport?.addEventListener("resize", adjust);
+    window.visualViewport?.addEventListener("scroll", adjust);
+    return {
+      destroy() {
+        window.removeEventListener("resize", adjust);
+        window.visualViewport?.removeEventListener("resize", adjust);
+        window.visualViewport?.removeEventListener("scroll", adjust);
+      },
+    };
   }
 
   const focusEl = (el: HTMLInputElement) => el.focus();
@@ -381,141 +537,412 @@
 
 <svelte:window
   onpointerdown={(e) => {
-    if (!addingTag) return;
+    if (!tagPickerOpen) return;
     const target = e.target as HTMLElement | null;
     if (!target?.closest(".tag-picker-anchor")) closeTagPicker();
   }}
   onkeydown={(e) => {
-    if (addingTag && e.key === "Escape") {
+    if (tagPickerOpen && e.key === "Escape") {
       e.preventDefault();
       closeTagPicker();
     }
   }}
 />
 
-<div class="safe-top flex h-full min-h-0 flex-col">
-  <!-- keep focus (and the caret) in the editor when a toolbar button is pressed -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="toolbar flex items-center gap-0.5 border-b px-2 py-1.5"
-    style="border-color: var(--border)"
-    onmousedown={(e) => {
-      if ((e.target as HTMLElement).closest("button")) e.preventDefault();
-    }}
+{#snippet formattingButtons(btnClass: string)}
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("heading")}
+    aria-pressed={is("heading")}
+    aria-label={t("editor.heading")}
+    title={t("editor.heading")}
+    onclick={() => chain().toggleHeading({ level: 2 }).run()}><Heading size={17} /></button
   >
-    {#if narrow}
-      <button class="tb" onclick={onback} title={t("common.back")}><ChevronLeft size={20} /></button>
-    {/if}
-    {#if !inTrash}
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("bold")}
+    aria-pressed={is("bold")}
+    aria-label={t("editor.bold")}
+    title={t("editor.bold")}
+    onclick={() => chain().toggleBold().run()}><Bold size={16} /></button
+  >
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("italic")}
+    aria-pressed={is("italic")}
+    aria-label={t("editor.italic")}
+    title={t("editor.italic")}
+    onclick={() => chain().toggleItalic().run()}><Italic size={16} /></button
+  >
+  <span class="sep shrink-0"></span>
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("bulletList")}
+    aria-pressed={is("bulletList")}
+    aria-label={t("editor.bulletList")}
+    title={t("editor.bulletList")}
+    onclick={() => chain().toggleBulletList().run()}><List size={17} /></button
+  >
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("orderedList")}
+    aria-pressed={is("orderedList")}
+    aria-label={t("editor.orderedList")}
+    title={t("editor.orderedList")}
+    onclick={() => chain().toggleOrderedList().run()}><ListOrdered size={17} /></button
+  >
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("taskList")}
+    aria-pressed={is("taskList")}
+    aria-label={t("editor.taskList")}
+    title={t("editor.taskList")}
+    onclick={() => chain().toggleTaskList().run()}><ListChecks size={17} /></button
+  >
+  <span class="sep shrink-0"></span>
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("link")}
+    aria-pressed={is("link")}
+    aria-label={t("editor.link")}
+    title={t("editor.link")}
+    onclick={() => session && openLinkEditor(getActiveLinkInfo(session.editor))}><LinkIcon size={16} /></button
+  >
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("blockquote")}
+    aria-pressed={is("blockquote")}
+    aria-label={t("editor.quote")}
+    title={t("editor.quote")}
+    onclick={() => chain().toggleBlockquote().run()}><Quote size={16} /></button
+  >
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("code")}
+    aria-pressed={is("code")}
+    aria-label={t("editor.inlineCode")}
+    title={t("editor.inlineCode")}
+    onclick={() => chain().toggleCode().run()}><Code size={16} /></button
+  >
+  <button
+    type="button"
+    class={btnClass}
+    class:on={is("codeBlock")}
+    aria-pressed={is("codeBlock")}
+    aria-label={t("editor.codeBlock")}
+    title={t("editor.codeBlock")}
+    onclick={() => chain().toggleCodeBlock().run()}><SquareCode size={16} /></button
+  >
+  <span class="sep shrink-0"></span>
+  {#if vault}
+    <button
+      type="button"
+      class={btnClass}
+      aria-label={t("editor.secret")}
+      title={t("editor.secret")}
+      onclick={() => session && insertSecret(session.editor)}><KeyRound size={17} /></button
+    >
+  {/if}
+  <button
+    type="button"
+    class={btnClass}
+    aria-label={t("editor.attach")}
+    title={t("editor.attach")}
+    onclick={() => fileInput?.click()}><Paperclip size={17} /></button
+  >
+{/snippet}
+
+<div class="safe-top flex h-full min-h-0 flex-col">
+  <input bind:this={fileInput} type="file" multiple hidden onchange={pickFiles} />
+
+  {#if narrow}
+    <div
+      class="flex h-12 shrink-0 items-center justify-between border-b px-2"
+      style="border-color: var(--border)"
+    >
       <button
-        class="tb"
-        class:on={is("heading")}
-        title={t("editor.heading")}
-        onclick={() => chain().toggleHeading({ level: 2 }).run()}><Heading size={17} /></button
+        type="button"
+        class="tb min-h-[44px] min-w-[44px] justify-center"
+        aria-label={t("common.back")}
+        title={t("common.back")}
+        onclick={onback}
       >
-      <button class="tb" class:on={is("bold")} title={t("editor.bold")} onclick={() => chain().toggleBold().run()}
-        ><Bold size={16} /></button
+        <ChevronLeft size={20} />
+      </button>
+
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="flex items-center gap-0.5"
+        onmousedown={(e) => {
+          if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+        }}
       >
-      <button class="tb" class:on={is("italic")} title={t("editor.italic")} onclick={() => chain().toggleItalic().run()}
-        ><Italic size={16} /></button
-      >
-      <span class="sep"></span>
-      <button
-        class="tb"
-        class:on={is("bulletList")}
-        title={t("editor.bulletList")}
-        onclick={() => chain().toggleBulletList().run()}><List size={17} /></button
-      >
-      <button
-        class="tb"
-        class:on={is("orderedList")}
-        title={t("editor.orderedList")}
-        onclick={() => chain().toggleOrderedList().run()}><ListOrdered size={17} /></button
-      >
-      <button
-        class="tb"
-        class:on={is("taskList")}
-        title={t("editor.taskList")}
-        onclick={() => chain().toggleTaskList().run()}><ListChecks size={17} /></button
-      >
-      <span class="sep"></span>
-      <button
-        class="tb"
-        class:on={is("link")}
-        title={t("editor.link")}
-        onclick={() => session && openLinkEditor(getActiveLinkInfo(session.editor))}><LinkIcon size={16} /></button
-      >
-      <button
-        class="tb"
-        class:on={is("blockquote")}
-        title={t("editor.quote")}
-        onclick={() => chain().toggleBlockquote().run()}><Quote size={16} /></button
-      >
-      <button class="tb" class:on={is("code")} title={t("editor.inlineCode")} onclick={() => chain().toggleCode().run()}
-        ><Code size={16} /></button
-      >
-      <button
-        class="tb"
-        class:on={is("codeBlock")}
-        title={t("editor.codeBlock")}
-        onclick={() => chain().toggleCodeBlock().run()}><SquareCode size={16} /></button
-      >
-      <span class="sep"></span>
-      {#if vault}
-        <button class="tb" title={t("editor.secret")} onclick={() => session && insertSecret(session.editor)}
-          ><KeyRound size={17} /></button
+        {#if !inTrash}
+          <button
+            type="button"
+            class="tb min-h-[40px] min-w-[40px] justify-center"
+            aria-label={t("editor.undo")}
+            title={t("editor.undo")}
+            onclick={() => session && editorUndo(session.editor)}
+          >
+            <Undo2 size={18} />
+          </button>
+          <button
+            type="button"
+            class="tb min-h-[40px] min-w-[40px] justify-center"
+            aria-label={t("editor.redo")}
+            title={t("editor.redo")}
+            onclick={() => session && editorRedo(session.editor)}
+          >
+            <Redo2 size={18} />
+          </button>
+        {/if}
+        {#if inTrash || row}
+          <button
+            bind:this={noteMenuBtn}
+            type="button"
+            class="tb min-h-[44px] min-w-[44px] justify-center"
+            aria-label={t("nav.moreActions")}
+            title={t("nav.moreActions")}
+            aria-haspopup="menu"
+            aria-expanded={noteMenuOpen}
+            aria-controls="note-more-menu"
+            onpointerdown={() => {
+              wasNoteMenuOpenOnPointerDown = noteMenuOpen;
+            }}
+            onclick={toggleNoteMenu}
+          >
+            <MoreHorizontal size={20} />
+          </button>
+        {/if}
+      </div>
+
+      {#if inTrash || row}
+        <div
+          bind:this={noteMenuEl}
+          id="note-more-menu"
+          popover="auto"
+          role="menu"
+          aria-label={t("nav.moreActions")}
+          class="np-popover note-more-menu"
+          style="top: {noteMenuPos.top}px; right: {noteMenuPos.right}px"
+          ontoggle={(e) => (noteMenuOpen = (e as ToggleEvent).newState === "open")}
+        >
+          {#if inTrash}
+            <button
+              type="button"
+              role="menuitem"
+              class="note-menu-item"
+              onclick={() => {
+                closeNoteMenu();
+                run(() => ops.restore(id));
+              }}
+            >
+              <RotateCcw size={16} />
+              <span>{t("editor.restore")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              class="note-menu-item"
+              style="color: var(--danger)"
+              onclick={async () => {
+                closeNoteMenu();
+                if (
+                  await confirmAction({
+                    message: t("editor.purgeConfirm"),
+                    confirmLabel: t("editor.purge"),
+                    danger: true,
+                  })
+                ) {
+                  run(() => ops.purge(id), true);
+                }
+              }}
+            >
+              <Trash2 size={16} />
+              <span>{t("editor.purge")}</span>
+            </button>
+          {:else if row}
+            {#if !vault}
+              <label class="note-menu-folder">
+                <span class="flex items-center gap-2 text-xs font-medium" style="color: var(--fg-dim)">
+                  <FolderInput size={15} />
+                  <span>{t("editor.moveToFolder")}</span>
+                </span>
+                <select
+                  class="note-menu-select"
+                  aria-label={t("editor.moveToFolder")}
+                  value={row.folder_id}
+                  onchange={(e) => {
+                    closeNoteMenu();
+                    run(() => api.moveNote(id, (e.target as HTMLSelectElement).value));
+                  }}
+                >
+                  <option value="">{t("editor.noFolder")}</option>
+                  {#each folderOptions as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
+                </select>
+              </label>
+              <button
+                type="button"
+                role="menuitem"
+                class="note-menu-item"
+                onclick={() => {
+                  closeNoteMenu();
+                  openMoveToVaultModal();
+                }}
+              >
+                <Lock size={16} />
+                <span>{t("editor.moveToVault")}</span>
+              </button>
+            {/if}
+            <button
+              type="button"
+              role="menuitem"
+              class="note-menu-item"
+              onclick={() => {
+                closeNoteMenu();
+                run(() => ops.pin(id, !row!.pinned));
+              }}
+            >
+              {#if row.pinned}<PinOff size={16} />{:else}<Pin size={16} />{/if}
+              <span>{row.pinned ? t("editor.unpin") : t("editor.pin")}</span>
+            </button>
+            {#if onopenSettings}
+              <button
+                type="button"
+                role="menuitem"
+                class="note-menu-item"
+                onclick={() => {
+                  closeNoteMenu();
+                  onopenSettings();
+                }}
+              >
+                <span class="inline-flex w-4 justify-center font-serif text-xs font-semibold">Aa</span>
+                <span>{t("editor.appearance")}</span>
+              </button>
+            {/if}
+            <button
+              type="button"
+              role="menuitem"
+              class="note-menu-item"
+              style="color: var(--danger)"
+              onclick={() => {
+                closeNoteMenu();
+                run(() => ops.remove(id), true);
+              }}
+            >
+              <Trash2 size={16} />
+              <span>{t("editor.toTrash")}</span>
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  {:else}
+    <!-- keep focus (and the caret) in the editor when a toolbar button is pressed -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="toolbar flex h-12 shrink-0 items-center gap-0.5 border-b px-2"
+      style="border-color: var(--border)"
+      role="toolbar"
+      tabindex="-1"
+      aria-label={t("editor.toolbar")}
+      onmousedown={(e) => {
+        if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+      }}
+    >
+      {#if !inTrash}
+        {@render formattingButtons("tb shrink-0")}
+      {/if}
+      <div class="flex-1"></div>
+      {#if inTrash}
+        <button
+          type="button"
+          class="tb shrink-0 text-sm"
+          aria-label={t("editor.restore")}
+          title={t("editor.restore")}
+          onclick={() => run(() => ops.restore(id))}
+        >
+          <RotateCcw size={16} /> <span class="ml-1">{t("editor.restore")}</span>
+        </button>
+        <button
+          type="button"
+          class="tb shrink-0 text-sm"
+          style="color: var(--danger)"
+          aria-label={t("editor.purge")}
+          title={t("editor.purge")}
+          onclick={async () => {
+            if (await confirmAction({ message: t("editor.purgeConfirm"), confirmLabel: t("editor.purge"), danger: true })) {
+              run(() => ops.purge(id), true);
+            }
+          }}
+        >
+          <Trash2 size={16} />
+        </button>
+      {:else if row}
+        {#if !vault}
+          <label class="tb relative shrink-0" title={t("editor.moveToFolder")}>
+            <FolderInput size={17} />
+            <select
+              class="absolute inset-0 cursor-pointer opacity-0"
+              aria-label={t("editor.moveToFolder")}
+              value={row.folder_id}
+              onchange={(e) => run(() => api.moveNote(id, (e.target as HTMLSelectElement).value))}
+            >
+              <option value="">{t("editor.noFolder")}</option>
+              {#each folderOptions as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
+            </select>
+          </label>
+          <button
+            type="button"
+            class="tb shrink-0"
+            aria-label={t("editor.moveToVault")}
+            title={t("editor.moveToVault")}
+            onclick={openMoveToVaultModal}
+          >
+            <Lock size={16} />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="tb shrink-0"
+          class:on={row.pinned}
+          aria-pressed={row.pinned}
+          aria-label={row.pinned ? t("editor.unpin") : t("editor.pin")}
+          title={row.pinned ? t("editor.unpin") : t("editor.pin")}
+          onclick={() => run(() => ops.pin(id, !row!.pinned))}
+        >
+          {#if row.pinned}<PinOff size={17} />{:else}<Pin size={17} />{/if}
+        </button>
+        <button
+          type="button"
+          class="tb shrink-0"
+          aria-label={t("editor.toTrash")}
+          title={t("editor.toTrash")}
+          onclick={() => run(() => ops.remove(id), true)}><Trash2 size={17} /></button
         >
       {/if}
-      <button class="tb" title={t("editor.attach")} onclick={() => fileInput?.click()}><Paperclip size={17} /></button>
-      <input bind:this={fileInput} type="file" multiple hidden onchange={pickFiles} />
-    {/if}
-    <div class="flex-1"></div>
-    {#if inTrash}
-      <button class="tb text-sm" title={t("editor.restore")} onclick={() => run(() => ops.restore(id))}>
-        <RotateCcw size={16} /> <span class="ml-1">{t("editor.restore")}</span>
-      </button>
-      <button
-        class="tb text-sm text-red-500"
-        title={t("editor.purge")}
-        onclick={() => confirm(t("editor.purgeConfirm")) && run(() => ops.purge(id), true)}
-      >
-        <Trash2 size={16} />
-      </button>
-    {:else if row}
-      {#if !vault}
-        <label class="tb relative" title={t("editor.moveToFolder")}>
-          <FolderInput size={17} />
-          <select
-            class="absolute inset-0 cursor-pointer opacity-0"
-            value={row.folder_id}
-            onchange={(e) => run(() => api.moveNote(id, (e.target as HTMLSelectElement).value))}
-          >
-            <option value="">{t("editor.noFolder")}</option>
-            {#each folderOptions as f (f.id)}<option value={f.id}>{f.label}</option>{/each}
-          </select>
-        </label>
-        <button class="tb" title={t("editor.moveToVault")} onclick={openMoveToVaultModal}>
-          <Lock size={16} />
-        </button>
-      {/if}
-      <button
-        class="tb"
-        class:on={row.pinned}
-        title={row.pinned ? t("editor.unpin") : t("editor.pin")}
-        onclick={() => run(() => ops.pin(id, !row!.pinned))}
-      >
-        {#if row.pinned}<PinOff size={17} />{:else}<Pin size={17} />{/if}
-      </button>
-      <button class="tb" title={t("editor.toTrash")} onclick={() => run(() => ops.remove(id), true)}
-        ><Trash2 size={17} /></button
-      >
-    {/if}
-  </div>
+    </div>
+  {/if}
 
-  <div class="min-h-0 flex-1 overflow-y-auto">
-    <div class="mx-auto max-w-3xl px-6 pt-4 sm:px-10">
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div
+    class="min-h-0 flex-1 overflow-y-auto"
+    onpointerdown={handleCanvasPointerDown}
+    onclick={handleCanvasClick}
+  >
+    <div class="mx-auto max-w-[72ch] px-6 pt-4 sm:px-10">
       {#if row && (inTrash || completedCount > 0)}
-        <div class="mb-2 flex items-center justify-center gap-3 text-xs" style="color: var(--fg-dim)">
+        <div class="editor-status-bar mb-2 flex items-center justify-center gap-3 text-xs" style="color: var(--fg-dim)">
           {#if inTrash}<span>{t("editor.inTrash")}</span>{/if}
           {#if completedCount > 0}
             <button
@@ -533,171 +960,196 @@
           {/if}
         </div>
       {/if}
-      {#if loading}<div class="text-sm" style="color: var(--fg-dim)">{t("common.loading")}</div>{/if}
-      <div bind:this={host}></div>
+      <div class="relative">
+        {#if loading}
+          <div
+            class="pointer-events-none absolute inset-x-0 top-0 text-sm"
+            style="color: var(--fg-dim)"
+            role="status"
+          >
+            {t("common.loading")}
+          </div>
+        {/if}
+        <div bind:this={host}></div>
+      </div>
     </div>
   </div>
 
   <!-- Footer: Folder chip + Tags + Aa Settings button -->
-  <footer
-    class="safe-bottom flex flex-wrap items-center gap-2 border-t px-4 pt-2 text-xs"
-    style="border-color: var(--border); background: var(--bg-list)"
-  >
-    {#if !vault && row}
-      <span
-        class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5"
-        style="border-color: var(--border); background: var(--bg); color: var(--fg-dim)"
-      >
-        <FolderIcon size={12} style="color: var(--accent-strong)" />
-        <span class="max-w-[140px] truncate">{currentFolderName}</span>
-      </span>
-    {/if}
+  {#if (!vault && row) || (row && !inTrash) || (!narrow && onopenSettings)}
+    <footer
+      class="{narrow && !inTrash ? 'pb-2' : 'safe-bottom'} flex flex-wrap items-center gap-2 border-t px-4 pt-2 text-xs"
+      style="border-color: var(--border); background: var(--bg-list)"
+    >
+      {#if !vault && row}
+        <span
+          class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5"
+          style="border-color: var(--border); background: var(--bg); color: var(--fg-dim)"
+        >
+          <FolderIcon size={12} style="color: var(--accent-strong)" />
+          <span class="max-w-[140px] truncate">{currentFolderName}</span>
+        </span>
+      {/if}
 
-    {#if row && !inTrash}
-      <div class="flex flex-1 flex-wrap items-center gap-1.5">
-        {#each row.tags ?? [] as tg (tg)}
-          <span
-            class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium"
-            style="background: var(--accent-soft); color: var(--accent-strong)"
-          >
-            <span>#{tg}</span>
+      {#if row && !inTrash}
+        <div class="flex flex-1 flex-wrap items-center gap-1.5">
+          {#each row.tags ?? [] as tg (tg)}
+            <span
+              class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-medium"
+              style="background: var(--accent-soft); color: var(--accent-strong)"
+            >
+              <span>#{tg}</span>
+              <button
+                type="button"
+                class="tag-remove-btn opacity-70 hover:opacity-100"
+                aria-label={t("editor.removeTag", { tag: tg })}
+                title={t("editor.removeTag", { tag: tg })}
+                onclick={() => removeTag(tg)}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          {/each}
+          <div class="tag-picker-anchor relative">
             <button
               type="button"
-              class="opacity-70 hover:opacity-100"
-              title={t("editor.removeTag")}
-              onclick={() => removeTag(tg)}
+              class="inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 hover:opacity-90"
+              style="border-color: var(--border); color: var(--fg-dim); background: var(--bg)"
+              aria-expanded={tagPickerOpen}
+              onclick={() => {
+                if (tagPickerOpen) closeTagPicker();
+                else {
+                  tagInput = "";
+                  tagPickerOpen = true;
+                }
+              }}
             >
-              <X size={11} />
+              <Plus size={11} />
+              <span>{t("editor.addTag").replace(/^\+\s*/, "")}</span>
             </button>
-          </span>
-        {/each}
-        <div class="tag-picker-anchor relative">
-          <button
-            type="button"
-            class="inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 hover:opacity-90"
-            style="border-color: var(--border); color: var(--fg-dim); background: var(--bg)"
-            onclick={() => {
-              if (addingTag) closeTagPicker();
-              else {
-                tagInput = "";
-                addingTag = true;
-              }
-            }}
-          >
-            <Plus size={11} />
-            <span>{t("editor.addTag").replace(/^\+\s*/, "")}</span>
-          </button>
 
-          {#if addingTag}
-            <div
-              class="tag-picker-popover rounded-xl border p-1.5 shadow-xl"
-              style="position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 40; width: 236px; max-width: calc(100vw - 16px); background: var(--bg-elevated); border-color: var(--border)"
-              role="dialog"
-              use:clampPopover
-            >
-              <input
-                bind:this={tagInputEl}
-                class="mb-1.5 w-full rounded-lg border px-2.5 py-1 text-xs outline-none"
-                style="border-color: var(--border); background: var(--bg); color: var(--fg)"
-                placeholder={t("editor.tagSearchPlaceholder")}
-                bind:value={tagInput}
-                use:focusEl
-                onkeydown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleTagInputEnter();
-                  }
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    closeTagPicker();
-                  }
-                }}
-              />
+            {#if tagPickerOpen}
+              <div
+                class="tag-picker-popover flex flex-col rounded-xl border p-1.5 shadow-xl"
+                style="position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 40; width: 236px; max-width: calc(100vw - 16px); background: var(--bg-elevated); border-color: var(--border)"
+                role="dialog"
+                use:clampPopover
+              >
+                <input
+                  bind:this={tagInputEl}
+                  class="mb-1.5 w-full shrink-0 rounded-lg border px-2.5 py-1 text-xs outline-none"
+                  style="border-color: var(--border); background: var(--bg); color: var(--fg)"
+                  placeholder={t("editor.tagSearchPlaceholder")}
+                  bind:value={tagInput}
+                  use:focusEl
+                  onkeydown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleTagInputEnter();
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      closeTagPicker();
+                    }
+                  }}
+                />
 
-              <div class="flex max-h-52 flex-col gap-0.5 overflow-y-auto">
-                {#if canCreateTag}
-                  <button
-                    type="button"
-                    class="tag-opt flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium"
-                    style="color: var(--accent-strong)"
-                    onclick={createTagFromQuery}
-                  >
-                    <Plus size={12} class="shrink-0" />
-                    <span class="truncate">{t("editor.createTagPrompt", { tag: normQuery })}</span>
-                  </button>
-                {/if}
+                <div class="flex min-h-0 max-h-52 flex-1 flex-col gap-0.5 overflow-y-auto">
+                  {#if canCreateTag}
+                    <button
+                      type="button"
+                      class="tag-opt flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-xs font-medium"
+                      style="color: var(--accent-strong)"
+                      onclick={createTagFromQuery}
+                    >
+                      <Plus size={12} class="shrink-0" />
+                      <span class="truncate">{t("editor.createTagPrompt", { tag: normQuery })}</span>
+                    </button>
+                  {/if}
 
-                {#each filteredTags as item (item.tag)}
-                  <button
-                    type="button"
-                    class="tag-opt flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs"
-                    class:attached={item.attached}
-                    onclick={() => toggleTagOption(item)}
-                  >
-                    <span class="inline-flex w-3.5 shrink-0 items-center justify-center" style="color: var(--accent-strong)">
-                      {#if item.attached}
-                        <Check size={13} />
-                      {/if}
-                    </span>
-                    <span class="min-w-0 flex-1 truncate">#{item.tag}</span>
-                    <span class="shrink-0 text-[11px] tabular-nums" style="color: var(--fg-dim)">{item.count}</span>
-                  </button>
-                {/each}
+                  {#each filteredTags as item (item.tag)}
+                    <button
+                      type="button"
+                      class="tag-opt flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs"
+                      class:attached={item.attached}
+                      onclick={() => toggleTagOption(item)}
+                    >
+                      <span class="inline-flex w-3.5 shrink-0 items-center justify-center" style="color: var(--accent-strong)">
+                        {#if item.attached}
+                          <Check size={13} />
+                        {/if}
+                      </span>
+                      <span class="min-w-0 flex-1 truncate">#{item.tag}</span>
+                      <span class="shrink-0 text-[11px] tabular-nums" style="color: var(--fg-dim)">{item.count}</span>
+                    </button>
+                  {/each}
 
-                {#if !canCreateTag && filteredTags.length === 0}
-                  <div class="px-2 py-2 text-center text-xs" style="color: var(--fg-dim)">
-                    {normQuery ? t("editor.noMatchingTags") : t("editor.noTagsYet")}
-                  </div>
-                {/if}
+                  {#if !canCreateTag && filteredTags.length === 0}
+                    <div class="px-2 py-2 text-center text-xs" style="color: var(--fg-dim)">
+                      {normQuery ? t("editor.noMatchingTags") : t("editor.noTagsYet")}
+                    </div>
+                  {/if}
+                </div>
               </div>
-            </div>
-          {/if}
+            {/if}
+          </div>
         </div>
-      </div>
-    {:else}
-      <div class="flex-1"></div>
-    {/if}
+      {:else}
+        <div class="flex-1"></div>
+      {/if}
 
-    {#if onopenSettings}
-      <button
-        type="button"
-        class="rounded-md border px-2 py-0.5 font-serif text-xs font-semibold hover:opacity-90"
-        style="border-color: var(--border); background: var(--bg); color: var(--fg)"
-        title={t("editor.appearance")}
-        onclick={onopenSettings}
-      >
-        Aa
-      </button>
-    {/if}
-  </footer>
+      {#if !narrow && onopenSettings}
+        <button
+          type="button"
+          class="rounded-md border px-2 py-0.5 font-serif text-xs font-semibold hover:opacity-90"
+          style="border-color: var(--border); background: var(--bg); color: var(--fg)"
+          aria-label={t("sidebar.settings")}
+          title={t("editor.appearance")}
+          onclick={onopenSettings}
+        >
+          Aa
+        </button>
+      {/if}
+    </footer>
+  {/if}
+
+  {#if narrow && !inTrash}
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="toolbar flex shrink-0 items-center gap-0.5 border-t px-2 py-1"
+      style="border-color: var(--border); background: var(--bg-list); padding-bottom: calc(0.25rem + var(--safe-bottom))"
+      role="toolbar"
+      tabindex="-1"
+      aria-label={t("editor.toolbar")}
+      onmousedown={(e) => {
+        if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+      }}
+    >
+      {@render formattingButtons("tb min-h-[42px] min-w-[42px] shrink-0 justify-center")}
+    </div>
+  {/if}
 </div>
 
 <!-- Link Popover Modal -->
 {#if linkPopover}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) linkPopover = null;
-    }}
-    onkeydown={(e) => {
-      if (e.key === "Escape") linkPopover = null;
-    }}
-  >
+  <ModalDialog open={true} onclose={() => (linkPopover = null)} titleId="link-modal-title">
     <form
-      class="w-full max-w-sm rounded-xl border p-4 shadow-xl"
-      style="background: var(--bg-elevated); border-color: var(--border)"
       onsubmit={(e) => {
         e.preventDefault();
         applyLink();
       }}
     >
       <div class="mb-3 flex items-center justify-between">
-        <h3 class="text-sm font-semibold">{t("editor.linkTitle")}</h3>
-        <button type="button" class="tb" onclick={() => (linkPopover = null)}><X size={15} /></button>
+        <h3 id="link-modal-title" class="text-sm font-semibold">{t("editor.linkTitle")}</h3>
+        <button
+          type="button"
+          class="tb"
+          aria-label={t("common.close")}
+          onclick={() => (linkPopover = null)}
+        >
+          <X size={15} />
+        </button>
       </div>
       <div class="flex flex-col gap-2.5 text-sm">
         <label class="flex flex-col gap-1">
@@ -734,8 +1186,8 @@
         {#if linkPopover.hasMark}
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-red-500"
-            style="border-color: var(--border)"
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+            style="border-color: var(--border); color: var(--danger)"
             onclick={removeLink}
           >
             <Unlink size={13} />
@@ -759,92 +1211,82 @@
         </button>
       </div>
     </form>
-  </div>
+  </ModalDialog>
 {/if}
 
 <!-- Move to Vault Modal -->
 {#if vaultModalOpen}
   {@const st = vaultStatusLive ?? vaultStatus}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) vaultModalOpen = false;
-    }}
-    onkeydown={(e) => {
-      if (e.key === "Escape") vaultModalOpen = false;
-    }}
-  >
-    <div
-      class="w-full max-w-sm rounded-xl border p-4 shadow-xl"
-      style="background: var(--bg-elevated); border-color: var(--border)"
-    >
-      <div class="mb-2 flex items-center gap-2">
-        <Lock size={17} style="color: var(--accent-strong)" />
-        <h3 class="text-sm font-semibold">{t("editor.moveToVaultTitle")}</h3>
-      </div>
-
-      {#if !st?.exists}
-        <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedCreate")}</p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border px-3 py-1.5 text-xs"
-            style="border-color: var(--border)"
-            onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
-          >
-          <button
-            type="button"
-            class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-            style="background: var(--accent); color: var(--accent-fg)"
-            onclick={() => {
-              vaultModalOpen = false;
-              onopenVault?.();
-            }}>{t("editor.moveToVaultOpenVault")}</button
-          >
-        </div>
-      {:else if !st.unlocked}
-        <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedUnlock")}</p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border px-3 py-1.5 text-xs"
-            style="border-color: var(--border)"
-            onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
-          >
-          <button
-            type="button"
-            class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-            style="background: var(--accent); color: var(--accent-fg)"
-            onclick={() => {
-              vaultModalOpen = false;
-              onopenVault?.();
-            }}>{t("editor.moveToVaultOpenVault")}</button
-          >
-        </div>
-      {:else}
-        <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultDesc")}</p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border px-3 py-1.5 text-xs"
-            style="border-color: var(--border)"
-            disabled={movingToVault}
-            onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
-          >
-          <button
-            type="button"
-            class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-            style="background: var(--accent); color: var(--accent-fg)"
-            disabled={movingToVault}
-            onclick={confirmMoveToVault}>{t("editor.moveToVaultConfirm")}</button
-          >
-        </div>
-      {/if}
+  <ModalDialog open={true} onclose={() => (vaultModalOpen = false)} titleId="vault-move-modal-title">
+    <div class="mb-2 flex items-center gap-2">
+      <Lock size={17} style="color: var(--accent-strong)" />
+      <h3 id="vault-move-modal-title" class="text-sm font-semibold">{t("editor.moveToVaultTitle")}</h3>
     </div>
-  </div>
+
+    {#if !st?.exists}
+      <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedCreate")}</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs"
+          style="border-color: var(--border)"
+          autofocus
+          onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
+        >
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold"
+          style="background: var(--accent); color: var(--accent-fg)"
+          onclick={() => {
+            vaultModalOpen = false;
+            onopenVault?.();
+          }}>{t("editor.moveToVaultOpenVault")}</button
+        >
+      </div>
+    {:else if !st.unlocked}
+      <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedUnlock")}</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs"
+          style="border-color: var(--border)"
+          autofocus
+          onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
+        >
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold"
+          style="background: var(--accent); color: var(--accent-fg)"
+          onclick={() => {
+            vaultModalOpen = false;
+            onopenVault?.();
+          }}>{t("editor.moveToVaultOpenVault")}</button
+        >
+      </div>
+    {:else}
+      <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultDesc")}</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs"
+          style="border-color: var(--border)"
+          autofocus
+          disabled={movingToVault}
+          onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
+        >
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold"
+          style="background: var(--accent); color: var(--accent-fg)"
+          disabled={movingToVault}
+          onclick={confirmMoveToVault}>{t("editor.moveToVaultConfirm")}</button
+        >
+      </div>
+    {/if}
+  </ModalDialog>
 {/if}
 
 <style>
@@ -854,6 +1296,7 @@
     padding: 6px;
     border-radius: 6px;
     color: var(--fg-dim);
+    touch-action: manipulation;
   }
   .tb:hover {
     background: var(--bg-hover);
@@ -873,11 +1316,76 @@
     overflow-x: auto;
     scrollbar-width: none;
   }
+  .toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .np-popover.note-more-menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    min-width: 224px;
+    max-width: calc(100vw - 16px);
+    padding: 0.35rem;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  }
+  .note-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    width: 100%;
+    min-height: 40px;
+    padding: 0.5rem 0.7rem;
+    border-radius: 7px;
+    font-size: 0.875rem;
+    text-align: left;
+    color: var(--fg);
+  }
+  .note-menu-item:hover {
+    background: var(--bg-hover);
+  }
+  .note-menu-folder {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.45rem 0.7rem 0.55rem;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 0.25rem;
+  }
+  .note-menu-select {
+    width: 100%;
+    min-height: 36px;
+    padding: 0.3rem 0.55rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.84rem;
+  }
+  .tag-remove-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    margin: -2px -4px -2px 0;
+    border-radius: 9999px;
+  }
+  @media (pointer: coarse) {
+    .tag-remove-btn {
+      min-width: 32px;
+      min-height: 32px;
+      margin: -4px -6px -4px 0;
+    }
+  }
   .tag-opt:hover {
     background: var(--bg-hover);
   }
   .tag-opt.attached {
     background: var(--accent-soft);
-    font-weight: 550;
+    font-weight: 500;
   }
 </style>

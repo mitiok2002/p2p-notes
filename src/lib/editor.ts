@@ -8,7 +8,7 @@ import CodeBlock from "@tiptap/extension-code-block";
 import { TaskItem, TaskList, type TaskItemOptions } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
@@ -18,6 +18,8 @@ import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
 
 export const MAX_ATTACHMENT = 500 * 1024 * 1024;
+const FLUSH_DEBOUNCE_MS = 250;
+const FLUSH_MAX_WAIT_MS = 1200;
 
 type BlobWaiters = Map<string, Set<() => void>>;
 const blobWaiters: BlobWaiters = new Map();
@@ -117,7 +119,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
 
       const renderCard = (state: "ready" | "missing" | "loading") => {
         currentState = state;
-        dom.innerHTML = "";
+        dom.replaceChildren();
         const card = document.createElement("div");
         card.className = "attachment-card";
         const iconEl = document.createElement("div");
@@ -178,7 +180,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
               if (isMobile()) await saveToDevice(a);
               else await api.openAttachment(a.hash, a.key, a.name);
             } catch (err) {
-              alert(String(err));
+              window.dispatchEvent(new CustomEvent("notes-error", { detail: err }));
             }
           };
           actions.append(btn);
@@ -232,7 +234,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
             const data = await api.readAttachment(a.hash, a.key);
             if (url) URL.revokeObjectURL(url);
             url = URL.createObjectURL(new Blob([data as BlobPart], { type: a.mime }));
-            dom.innerHTML = "";
+            dom.replaceChildren();
             const img = document.createElement("img");
             img.src = url;
             img.alt = a.name;
@@ -254,7 +256,9 @@ const Attachment = Node.create<{ isVault: boolean }>({
       return {
         dom,
         ignoreMutation: () => true,
-        stopEvent: (e: Event) => e.type === "click" || e.type === "mousedown",
+        stopEvent: (e: Event) =>
+          (e.type === "click" || e.type === "mousedown") &&
+          Boolean((e.target as HTMLElement | null)?.closest("button, a, .attachment-pdf-text")),
         destroy() {
           cancelWait?.();
           window.removeEventListener("notes-prefs-changed", onPrefs);
@@ -323,7 +327,7 @@ const Secret = Node.create({
       };
 
       const render = () => {
-        dom.innerHTML = "";
+        dom.replaceChildren();
         if (editing) {
           dom.classList.add("editing");
           const label = document.createElement("input");
@@ -354,7 +358,7 @@ const Secret = Node.create({
           };
           for (const inp of [label, value])
             inp.onkeydown = (e) => {
-              if (e.key === "Enter") {
+              if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) {
                 e.preventDefault();
                 commit();
               }
@@ -447,10 +451,7 @@ export function insertSecret(editor: Editor) {
 
 // ------------------------------------------------------------------------------ TaskItem with due date
 
-const visuallyHiddenStyle =
-  "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0";
-
-let activeDuePopover: { anchorBtn: HTMLButtonElement; close: () => void } | null = null;
+let activeDuePopover: { anchorBtn: HTMLButtonElement; close: (restoreFocus?: boolean) => void } | null = null;
 
 function openDuePopover(
   dueBtn: HTMLButtonElement,
@@ -458,10 +459,10 @@ function openDuePopover(
   getPos: () => number | undefined,
 ) {
   if (activeDuePopover?.anchorBtn === dueBtn) {
-    activeDuePopover.close();
+    activeDuePopover.close(true);
     return;
   }
-  activeDuePopover?.close();
+  activeDuePopover?.close(false);
 
   const initialPos = getPos();
   if (typeof initialPos !== "number") return;
@@ -472,15 +473,19 @@ function openDuePopover(
   const popover = document.createElement("div");
   popover.className = "editor-due-popover";
   popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-label", t("tasks.setDue"));
 
   const applyDue = (nextDue: string | null) => {
-    close();
-    if (!editor.isEditable) return;
-    const pos = getPos();
-    if (typeof pos !== "number") return;
-    const n = editor.state.doc.nodeAt(pos);
-    if (!n) return;
-    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...n.attrs, due: nextDue }));
+    if (editor.isEditable) {
+      const pos = getPos();
+      if (typeof pos === "number") {
+        const n = editor.state.doc.nodeAt(pos);
+        if (n) {
+          editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...n.attrs, due: nextDue }));
+        }
+      }
+    }
+    close(true);
   };
 
   const presets: { label: string; value: string | null }[] = [
@@ -515,41 +520,55 @@ function openDuePopover(
   const rect = dueBtn.getBoundingClientRect();
   const popW = popover.offsetWidth;
   const popH = popover.offsetHeight;
-  const pad = 8;
-  const left = Math.max(pad, Math.min(rect.right - popW, window.innerWidth - popW - pad));
-  const fitsBelow = rect.bottom + 4 + popH <= window.innerHeight - pad;
-  const fitsAbove = rect.top - 4 - popH >= pad;
+  const vv = window.visualViewport;
+  const vvW = vv?.width ?? window.innerWidth;
+  const vvH = vv?.height ?? window.innerHeight;
+  const vvLeft = vv?.offsetLeft ?? 0;
+  const vvTop = vv?.offsetTop ?? 0;
+  const pad = 12;
+  const minLeft = vvLeft + pad;
+  const maxLeft = Math.max(minLeft, vvLeft + vvW - popW - pad);
+  const left = Math.max(minLeft, Math.min(rect.right - popW, maxLeft));
+  const fitsBelow = rect.bottom + 4 + popH <= vvTop + vvH - pad;
+  const fitsAbove = rect.top - 4 - popH >= vvTop + pad;
   const rawTop = fitsBelow || !fitsAbove ? rect.bottom + 4 : rect.top - popH - 4;
-  const top = Math.max(pad, Math.min(rawTop, window.innerHeight - popH - pad));
+  const maxTop = Math.max(vvTop + pad, vvTop + vvH - popH - pad);
+  const top = Math.max(vvTop + pad, Math.min(rawTop, maxTop));
   popover.style.left = `${Math.round(left)}px`;
   popover.style.top = `${Math.round(top)}px`;
+
+  const firstBtn = popover.querySelector("button");
+  if (firstBtn instanceof HTMLButtonElement) firstBtn.focus();
 
   const onPointerDown = (e: PointerEvent) => {
     const target = e.target as globalThis.Node | null;
     if (target && (popover.contains(target) || dueBtn.contains(target))) return;
-    close();
+    close(false);
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      close();
+      close(true);
     }
   };
   const onScroll = (e: Event) => {
-    const target = e.target as globalThis.Node | null;
-    if (target && popover.contains(target)) return;
-    close();
+    const target = e.target;
+    if (target instanceof globalThis.Node && popover.contains(target)) return;
+    if (target === document || (target instanceof globalThis.Node && target.contains(dueBtn))) {
+      close(false);
+    }
   };
-  const onResize = () => close();
+  const onResize = () => close(false);
 
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("scroll", onScroll, true);
   window.addEventListener("resize", onResize);
+  window.visualViewport?.addEventListener("resize", onResize);
 
   let closed = false;
-  function close() {
+  function close(restoreFocus = true) {
     if (closed) return;
     closed = true;
     popover.remove();
@@ -557,7 +576,9 @@ function openDuePopover(
     document.removeEventListener("keydown", onKeyDown, true);
     window.removeEventListener("scroll", onScroll, true);
     window.removeEventListener("resize", onResize);
+    window.visualViewport?.removeEventListener("resize", onResize);
     if (activeDuePopover?.anchorBtn === dueBtn) activeDuePopover = null;
+    if (restoreFocus && dueBtn.isConnected) dueBtn.focus();
   }
 
   activeDuePopover = { anchorBtn: dueBtn, close };
@@ -591,20 +612,21 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
       let currentNode = node;
       const listItem = document.createElement("li");
       const checkboxWrapper = document.createElement("label");
-      const checkboxStyler = document.createElement("span");
       const checkbox = document.createElement("input");
       const content = document.createElement("div");
       content.className = "task-content";
-      checkboxStyler.style.cssText = visuallyHiddenStyle;
 
       const updateA11Y = (n: PMNode) => {
-        const label = `Task item checkbox for ${n.textContent || "empty task item"}`;
+        const text = n.textContent.trim();
+        const label = text ? t("editor.taskCheckbox", { text }) : t("editor.taskCheckboxEmpty");
         checkbox.setAttribute("aria-label", label);
-        checkboxStyler.textContent = label;
       };
       updateA11Y(node);
 
       checkboxWrapper.contentEditable = "false";
+      const cbStyle = checkboxWrapper.style as CSSStyleDeclaration & { webkitUserSelect?: string };
+      cbStyle.userSelect = "none";
+      cbStyle.webkitUserSelect = "none";
       checkbox.type = "checkbox";
       checkbox.addEventListener("mousedown", (event) => event.preventDefault());
       checkbox.addEventListener("change", (event) => {
@@ -629,11 +651,16 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
       });
 
       let dueBtn: HTMLButtonElement | null = null;
+      let lastDueKey = "";
       const renderDueBtn = (n: PMNode) => {
         if (!dueBtn) return;
         const due = (n.attrs.due as string | null) || null;
         const checked = Boolean(n.attrs.checked);
+        const editable = editor.isEditable;
         const today = todayIso();
+        const key = `${due ?? ""}|${checked ? 1 : 0}|${editable ? 1 : 0}|${today}`;
+        if (key === lastDueKey) return;
+        lastDueKey = key;
         dueBtn.className = "task-due-btn";
         if (!due) {
           dueBtn.classList.add("empty");
@@ -646,7 +673,7 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
           dueBtn.textContent = formatDueDate(due);
           dueBtn.title = t("editor.taskDueCycle");
         }
-        dueBtn.disabled = !editor.isEditable;
+        dueBtn.disabled = !editable;
       };
 
       if (!isVault) {
@@ -669,7 +696,7 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
       listItem.dataset.checked = String(node.attrs.checked);
       if (node.attrs.due) listItem.dataset.due = String(node.attrs.due);
       checkbox.checked = Boolean(node.attrs.checked);
-      checkboxWrapper.append(checkbox, checkboxStyler);
+      checkboxWrapper.append(checkbox);
       listItem.append(checkboxWrapper, content);
       if (dueBtn) {
         renderDueBtn(node);
@@ -681,7 +708,11 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
       });
       let prevRenderedAttributeKeys = new Set(Object.keys(HTMLAttributes));
 
-      const onPrefs = () => renderDueBtn(currentNode);
+      const onPrefs = () => {
+        updateA11Y(currentNode);
+        lastDueKey = "";
+        renderDueBtn(currentNode);
+      };
       window.addEventListener("notes-prefs-changed", onPrefs);
 
       return {
@@ -724,7 +755,7 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
           return true;
         },
         destroy() {
-          if (dueBtn && activeDuePopover?.anchorBtn === dueBtn) activeDuePopover.close();
+          if (dueBtn && activeDuePopover?.anchorBtn === dueBtn) activeDuePopover.close(false);
           window.removeEventListener("notes-prefs-changed", onPrefs);
         },
       };
@@ -819,6 +850,33 @@ function buildTokenPattern(lang: string): RegExp | null {
   }
 }
 
+function isCallAhead(text: string, idx: number, allowBang: boolean): boolean {
+  const len = text.length;
+  let i = idx;
+  while (i < len) {
+    const ch = text.charCodeAt(i);
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+      i++;
+      continue;
+    }
+    if (ch === 40) return true;
+    if (allowBang && ch === 33) {
+      i++;
+      while (i < len) {
+        const c2 = text.charCodeAt(i);
+        if (c2 === 32 || c2 === 9 || c2 === 10 || c2 === 13) {
+          i++;
+          continue;
+        }
+        return c2 === 40;
+      }
+      return false;
+    }
+    return false;
+  }
+  return false;
+}
+
 function decorateCodeBlock(node: PMNode, pos: number, out: Decoration[]) {
   const lang = normalizeLang(node.attrs.language as string | null);
   const text = node.textContent;
@@ -849,11 +907,8 @@ function decorateCodeBlock(node: PMNode, pos: number, out: Decoration[]) {
           out.push(Decoration.inline(base + start, base + end, { class: "tok-kw" }));
         } else if (/^[A-Z]/.test(word)) {
           out.push(Decoration.inline(base + start, base + end, { class: "tok-type" }));
-        } else {
-          const after = text.slice(end);
-          if (/^\s*\(/.test(after) || (lang === "rust" && /^\s*!\s*\(/.test(after))) {
-            out.push(Decoration.inline(base + start, base + end, { class: "tok-fn" }));
-          }
+        } else if (isCallAhead(text, end, lang === "rust")) {
+          out.push(Decoration.inline(base + start, base + end, { class: "tok-fn" }));
         }
       }
     }
@@ -897,9 +952,10 @@ function buildCodeDecorations(doc: PMNode): DecorationSet {
       decorateCodeBlock(node, pos, decos);
       return false;
     }
+    if (node.isTextblock) return false;
     return true;
   });
-  return DecorationSet.create(doc, decos);
+  return decos.length === 0 ? DecorationSet.empty : DecorationSet.create(doc, decos);
 }
 
 const codeHighlightKey = new PluginKey<DecorationSet>("codeHighlight");
@@ -935,7 +991,7 @@ const CodeBlockWithHeader = CodeBlock.extend({
 
       const populateSelect = () => {
         const curLang = normalizeLang((currentNode.attrs.language as string | null) ?? "");
-        select.innerHTML = "";
+        select.replaceChildren();
         for (const l of CODE_LANGUAGES) {
           const opt = document.createElement("option");
           opt.value = l.id;
@@ -1029,7 +1085,7 @@ async function saveToDevice(a: AttachmentInfo) {
 export async function addFiles(editor: Editor, files: FileList | File[], pos?: number) {
   for (const file of Array.from(files)) {
     if (file.size > MAX_ATTACHMENT) {
-      alert(t("editor.fileTooLarge", { name: file.name }));
+      window.dispatchEvent(new CustomEvent("notes-error", { detail: t("editor.fileTooLarge", { name: file.name }) }));
       continue;
     }
     const data = new Uint8Array(await file.arrayBuffer());
@@ -1135,7 +1191,14 @@ export function openNote(
   let acked = doc.oplogVersion();
   let sending = false;
   let dirty = false;
+  let pendingDirty = false;
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
+  let touchTap: { id: number; x: number; y: number; time: number; from: number; to: number } | null = null;
+  let tapTimer: ReturnType<typeof setTimeout> | null = null;
+
   const flush = async () => {
+    if (!pendingDirty && !dirty) return;
     if (sending) {
       dirty = true;
       return;
@@ -1144,17 +1207,43 @@ export function openNote(
     try {
       do {
         dirty = false;
+        pendingDirty = false;
         const vv = doc.oplogVersion();
-        await push(noteId, doc.export({ mode: "update", from: acked }));
+        const update = doc.export({ mode: "update", from: acked });
+        if (update.length) await push(noteId, update);
         acked = vv;
-      } while (dirty);
+      } while (dirty || pendingDirty);
     } catch (e) {
       onError(e);
     } finally {
       sending = false;
     }
   };
-  const unsubscribe = doc.subscribeLocalUpdates(() => void flush());
+
+  const flushNow = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (maxWaitTimer !== null) {
+      clearTimeout(maxWaitTimer);
+      maxWaitTimer = null;
+    }
+    if (pendingDirty || dirty) {
+      void flush();
+    }
+  };
+
+  const scheduleFlush = () => {
+    pendingDirty = true;
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = setTimeout(flushNow, FLUSH_DEBOUNCE_MS);
+    if (maxWaitTimer === null) {
+      maxWaitTimer = setTimeout(flushNow, FLUSH_MAX_WAIT_MS);
+    }
+  };
+
+  const unsubscribe = doc.subscribeLocalUpdates(() => scheduleFlush());
 
   const LoroBinding = Extension.create({
     name: "loro",
@@ -1189,6 +1278,77 @@ export function openNote(
     ],
     editorProps: {
       attributes: { class: "note-editor np-editor-body", spellcheck: "true" },
+      handleDOMEvents: {
+        pointerdown(view, event) {
+          touchTap = null;
+          if (
+            event.pointerType !== "touch" ||
+            !view.editable ||
+            (event.target as HTMLElement | null)?.closest("button, a, input, select, textarea, label")
+          ) {
+            return false;
+          }
+          if (!view.state.selection.empty || window.getSelection()?.isCollapsed === false) {
+            touchTap = {
+              id: event.pointerId,
+              x: event.clientX,
+              y: event.clientY,
+              time: Date.now(),
+              from: view.state.selection.from,
+              to: view.state.selection.to,
+            };
+          }
+          return false;
+        },
+        pointermove(_view, event) {
+          if (
+            touchTap &&
+            event.pointerId === touchTap.id &&
+            Math.hypot(event.clientX - touchTap.x, event.clientY - touchTap.y) > 6
+          ) {
+            touchTap = null;
+          }
+          return false;
+        },
+        pointercancel() {
+          touchTap = null;
+          return false;
+        },
+        pointerup(view, event) {
+          const tap = touchTap;
+          if (!tap || event.pointerId !== tap.id) return false;
+          touchTap = null;
+          if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > 10 || Date.now() - tap.time > 350) {
+            return false;
+          }
+          const clientX = event.clientX;
+          const clientY = event.clientY;
+          if (tapTimer !== null) clearTimeout(tapTimer);
+          tapTimer = setTimeout(() => {
+            tapTimer = null;
+            if (view.isDestroyed || !view.editable) return;
+            const cur = view.state.selection;
+            const domSel = window.getSelection();
+            const pmStuck = !cur.empty && cur.from === tap.from && cur.to === tap.to;
+            const domStuck = Boolean(
+              domSel &&
+                !domSel.isCollapsed &&
+                (view.dom.contains(domSel.anchorNode) || view.dom.contains(domSel.focusNode)),
+            );
+            if (!pmStuck && !domStuck) return;
+
+            const coords = view.posAtCoords({ left: clientX, top: clientY });
+            const rawPos = coords ? coords.pos : cur.to;
+            const pos = Math.max(0, Math.min(rawPos, view.state.doc.content.size));
+            view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(pos))));
+            if (domSel && !domSel.isCollapsed) {
+              domSel.collapseToEnd();
+            }
+            view.focus();
+          }, 40);
+          return false;
+        },
+      },
       handleClick(_view, pos, event) {
         const anchor = (event.target as HTMLElement | null)?.closest("a");
         if (!anchor || !opts.onLinkClick) return false;
@@ -1227,6 +1387,21 @@ export function openNote(
     },
   });
 
+  const onSelectionChange = () => {
+    touchTap = null;
+    if (tapTimer !== null) {
+      clearTimeout(tapTimer);
+      tapTimer = null;
+    }
+  };
+  const onVisibility = () => {
+    if (document.hidden) flushNow();
+  };
+  editor.on("blur", flushNow);
+  document.addEventListener("selectionchange", onSelectionChange);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", flushNow);
+
   return {
     editor,
     doc,
@@ -1238,6 +1413,14 @@ export function openNote(
       }
     },
     destroy: () => {
+      flushNow();
+      document.removeEventListener("selectionchange", onSelectionChange);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushNow);
+      if (tapTimer !== null) {
+        clearTimeout(tapTimer);
+        tapTimer = null;
+      }
       activeDuePopover?.close();
       unsubscribe();
       editor.destroy();

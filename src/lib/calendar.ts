@@ -79,7 +79,7 @@ export function buildMiniCalendarDom(
   const render = () => {
     const lang = resolvedLang();
     const weekStartsMonday = lang === "ru";
-    root.innerHTML = "";
+    root.replaceChildren();
 
     const head = document.createElement("div");
     head.className = "mini-cal-head";

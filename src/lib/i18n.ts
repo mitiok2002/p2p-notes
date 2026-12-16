@@ -4,8 +4,10 @@ const ru = {
   // App & common
   "app.name": "Notes P2P",
   "app.emptyPrompt": "Выберите заметку или создайте новую",
+  "app.emptyHint": "Создайте новую заметку или выберите из списка слева",
   "common.back": "Назад",
   "common.cancel": "Отмена",
+  "common.confirm": "Подтвердить",
   "common.save": "Сохранить",
   "common.done": "Готово",
   "common.delete": "Удалить",
@@ -39,6 +41,19 @@ const ru = {
   "sidebar.trash": "Корзина",
   "sidebar.devices": "Устройства",
   "sidebar.settings": "Настройки",
+  "sidebar.moveFolder": "Переместить папку",
+  "sidebar.moveToRoot": "В корень (верхний уровень)",
+  "sidebar.expandFolder": "Развернуть папку",
+  "sidebar.collapseFolder": "Свернуть папку",
+  "sidebar.folderActions": "Действия с папкой",
+
+  // Navigation
+  "nav.notes": "Заметки",
+  "nav.folders": "Папки",
+  "nav.allTags": "Все",
+  "nav.newNote": "Новая заметка",
+  "nav.newVaultNote": "В сейф",
+  "nav.moreActions": "Действия",
 
   // NoteList
   "list.vaultTrash": "Корзина сейфа",
@@ -65,6 +80,9 @@ const ru = {
 
   // NoteEditor
   "editor.placeholder": "Начните писать…",
+  "editor.undo": "Отменить",
+  "editor.redo": "Повторить",
+  "editor.toolbar": "Панель форматирования",
   "editor.heading": "Заголовок",
   "editor.bold": "Жирный (⌘B)",
   "editor.italic": "Курсив (⌘I)",
@@ -103,7 +121,7 @@ const ru = {
   "editor.createTagPrompt": "Создать «#{tag}»",
   "editor.noTagsYet": "Тегов пока нет",
   "editor.noMatchingTags": "Подходящих тегов нет",
-  "editor.removeTag": "Удалить тег",
+  "editor.removeTag": "Убрать тег #{tag}",
   "calendar.prevMonth": "Предыдущий месяц",
   "calendar.nextMonth": "Следующий месяц",
   "editor.appearance": "Шрифт и тема",
@@ -138,6 +156,8 @@ const ru = {
   "editor.taskDueCycle": "Изменить срок",
   "editor.taskDueAdd": "Задать срок",
   "editor.dueNone": "Без даты",
+  "editor.taskCheckbox": "Чекбокс задачи: {text}",
+  "editor.taskCheckboxEmpty": "Чекбокс пустой задачи",
 
   // TasksView
   "tasks.title": "Задачи",
@@ -165,10 +185,14 @@ const ru = {
   "tasks.clearNoteConfirm": "Удалить выполненные пункты ({n}) из заметки «{title}»?",
   "tasks.clearMixedConfirm": "Быстрые задачи удалятся сразу, а {n} выполненных пунктов из заметок будут удалены из самих заметок. Продолжить?",
   "tasks.setDue": "Срок",
+  "tasks.editTask": "Изменить задачу",
+  "tasks.toggleTask": "Отметить задачу",
 
   // SettingsModal
   "settings.title": "Настройки",
+  "settings.appearanceSection": "Оформление и язык",
   "settings.language": "Язык",
+  "settings.languageDesc": "Интерфейс приложения",
   "settings.langSystem": "Системный",
   "settings.langRu": "Русский",
   "settings.langEn": "English",
@@ -177,9 +201,11 @@ const ru = {
   "settings.themeLight": "Светлая",
   "settings.themeDark": "Тёмная",
   "settings.font": "Шрифт заметок",
-  "settings.fontSans": "Sans",
-  "settings.fontSerif": "Serif",
-  "settings.fontMono": "Mono",
+  "settings.fontDesc": "Текст при чтении и правке",
+  "settings.fontSans": "Обычный",
+  "settings.fontSerif": "Засечки",
+  "settings.fontMono": "Моно",
+  "settings.previewCap": "Предпросмотр заметки",
   "settings.previewTitle": "Заголовок заметки",
   "settings.previewBody": "Спокойный шрифт для длинных мыслей, списков дел и фрагментов кода.",
 
@@ -222,6 +248,9 @@ const ru = {
   "devices.scanQr": "Сканировать QR",
   "devices.scanningQr": "Сканирование…",
   "devices.connected": "Готово: подключено к «{host}». Заметки начнут синхронизироваться.",
+  "devices.saved": "Сохранено",
+  "devices.copyId": "Копировать ID",
+  "devices.disconnectNamed": "Отключить {name}",
 
   // VaultGate
   "vault.title": "Сейф",
@@ -254,6 +283,7 @@ const ru = {
   "vault.wordsSaved": "Я записал(а) ключ восстановления в надёжное место",
   "vault.openVault": "Открыть сейф",
   "vault.lockedTitle": "Сейф закрыт",
+  "vault.lockedToast": "Сейф закрыт",
   "vault.checking": "Проверка…",
   "vault.unlockBtn": "Открыть",
   "vault.touchId": "Открыть по Touch ID",
@@ -278,6 +308,9 @@ const ru = {
   "vault.bioPromptEnableTouchId": "Включить Touch ID",
   "vault.bioPromptEnableFingerprint": "Включить отпечаток",
   "vault.bioPromptLater": "Не сейчас",
+  "vault.minLenHint": "Минимум 8 символов",
+  "vault.showPassword": "Показать пароль",
+  "vault.hidePassword": "Скрыть пароль",
 
   // VaultSettings
   "vset.title": "Настройки сейфа",
@@ -303,6 +336,7 @@ const ru = {
   "vset.recSection": "Ключ восстановления",
   "vset.recDesc": "Создаёт новый ключ восстановления. Прежний ключ сразу перестанет работать.",
   "vset.recRegenerateBtn": "Сменить ключ восстановления",
+  "vset.regenConfirm": "Сгенерировать новую recovery-фразу? Старая фраза сразу перестанет действовать.",
   "vset.recRegenerating": "Генерация…",
   "vset.recOldInvalid": "Новый ключ создан. Прежние слова восстановления больше не действительны — обязательно сохраните эти.",
   "vset.recHideWords": "Скрыть слова",
@@ -339,6 +373,7 @@ const ru = {
   "vset.restoreHint": "Данные из копии добавятся к текущим; ничего не удаляется.",
   "vset.pickBackup": "Выбрать файл копии…",
   "vset.restoredSummary": "Восстановлено: документов {docs}, записей сейфа {vault_packets}, файлов {blobs} ({size}).",
+  "vset.advanced": "Дополнительные действия",
 };
 
 export type I18nKey = keyof typeof ru;
@@ -347,8 +382,10 @@ const en: Record<I18nKey, string> = {
   // App & common
   "app.name": "Notes P2P",
   "app.emptyPrompt": "Select a note or create a new one",
+  "app.emptyHint": "Create a new note or choose one from the list",
   "common.back": "Back",
   "common.cancel": "Cancel",
+  "common.confirm": "Confirm",
   "common.save": "Save",
   "common.done": "Done",
   "common.delete": "Delete",
@@ -382,6 +419,19 @@ const en: Record<I18nKey, string> = {
   "sidebar.trash": "Trash",
   "sidebar.devices": "Devices",
   "sidebar.settings": "Settings",
+  "sidebar.moveFolder": "Move folder",
+  "sidebar.moveToRoot": "Top level (root)",
+  "sidebar.expandFolder": "Expand folder",
+  "sidebar.collapseFolder": "Collapse folder",
+  "sidebar.folderActions": "Folder actions",
+
+  // Navigation
+  "nav.notes": "Notes",
+  "nav.folders": "Folders",
+  "nav.allTags": "All",
+  "nav.newNote": "New note",
+  "nav.newVaultNote": "New secret",
+  "nav.moreActions": "Actions",
 
   // NoteList
   "list.vaultTrash": "Vault Trash",
@@ -408,6 +458,9 @@ const en: Record<I18nKey, string> = {
 
   // NoteEditor
   "editor.placeholder": "Start writing…",
+  "editor.undo": "Undo",
+  "editor.redo": "Redo",
+  "editor.toolbar": "Formatting toolbar",
   "editor.heading": "Heading",
   "editor.bold": "Bold (⌘B)",
   "editor.italic": "Italic (⌘I)",
@@ -446,7 +499,7 @@ const en: Record<I18nKey, string> = {
   "editor.createTagPrompt": "Create “#{tag}”",
   "editor.noTagsYet": "No tags yet",
   "editor.noMatchingTags": "No matching tags",
-  "editor.removeTag": "Remove tag",
+  "editor.removeTag": "Remove tag #{tag}",
   "calendar.prevMonth": "Previous month",
   "calendar.nextMonth": "Next month",
   "editor.appearance": "Font & theme",
@@ -481,6 +534,8 @@ const en: Record<I18nKey, string> = {
   "editor.taskDueCycle": "Change due date",
   "editor.taskDueAdd": "Set due date",
   "editor.dueNone": "No date",
+  "editor.taskCheckbox": "Task checkbox: {text}",
+  "editor.taskCheckboxEmpty": "Empty task checkbox",
 
   // TasksView
   "tasks.title": "Tasks",
@@ -508,10 +563,14 @@ const en: Record<I18nKey, string> = {
   "tasks.clearNoteConfirm": "Remove {n} completed items from “{title}”?",
   "tasks.clearMixedConfirm": "Quick tasks will be cleared immediately, and {n} completed note items will be removed from their notes. Continue?",
   "tasks.setDue": "Due",
+  "tasks.editTask": "Edit task",
+  "tasks.toggleTask": "Toggle task",
 
   // SettingsModal
   "settings.title": "Settings",
+  "settings.appearanceSection": "Appearance & language",
   "settings.language": "Language",
+  "settings.languageDesc": "App interface",
   "settings.langSystem": "System",
   "settings.langRu": "Русский",
   "settings.langEn": "English",
@@ -520,9 +579,11 @@ const en: Record<I18nKey, string> = {
   "settings.themeLight": "Light",
   "settings.themeDark": "Dark",
   "settings.font": "Note Font",
+  "settings.fontDesc": "Reading and editing text",
   "settings.fontSans": "Sans",
   "settings.fontSerif": "Serif",
   "settings.fontMono": "Mono",
+  "settings.previewCap": "Note preview",
   "settings.previewTitle": "Note title",
   "settings.previewBody": "A calm typeface for long-form thoughts, checklists, and code snippets.",
 
@@ -565,6 +626,9 @@ const en: Record<I18nKey, string> = {
   "devices.scanQr": "Scan QR",
   "devices.scanningQr": "Scanning…",
   "devices.connected": "Connected to “{host}”. Notes will start syncing.",
+  "devices.saved": "Saved",
+  "devices.copyId": "Copy ID",
+  "devices.disconnectNamed": "Disconnect {name}",
 
   // VaultGate
   "vault.title": "Vault",
@@ -597,6 +661,7 @@ const en: Record<I18nKey, string> = {
   "vault.wordsSaved": "I have written down my recovery key in a safe place",
   "vault.openVault": "Open Vault",
   "vault.lockedTitle": "Vault is locked",
+  "vault.lockedToast": "Vault locked",
   "vault.checking": "Checking…",
   "vault.unlockBtn": "Unlock",
   "vault.touchId": "Unlock with Touch ID",
@@ -621,6 +686,9 @@ const en: Record<I18nKey, string> = {
   "vault.bioPromptEnableTouchId": "Enable Touch ID",
   "vault.bioPromptEnableFingerprint": "Enable fingerprint",
   "vault.bioPromptLater": "Not now",
+  "vault.minLenHint": "At least 8 characters",
+  "vault.showPassword": "Show password",
+  "vault.hidePassword": "Hide password",
 
   // VaultSettings
   "vset.title": "Vault Settings",
@@ -646,6 +714,7 @@ const en: Record<I18nKey, string> = {
   "vset.recSection": "Recovery key",
   "vset.recDesc": "Generates a new recovery key. Your previous recovery key will stop working immediately.",
   "vset.recRegenerateBtn": "Regenerate recovery key",
+  "vset.regenConfirm": "Generate a new recovery phrase? Your previous phrase will stop working immediately.",
   "vset.recRegenerating": "Generating…",
   "vset.recOldInvalid": "New recovery key created. Your old recovery words are no longer valid — be sure to save these.",
   "vset.recHideWords": "Hide words",
@@ -682,6 +751,7 @@ const en: Record<I18nKey, string> = {
   "vset.restoreHint": "Backup data is merged with your current data; nothing is deleted.",
   "vset.pickBackup": "Choose backup file…",
   "vset.restoredSummary": "Restored: {docs} documents, {vault_packets} vault records, {blobs} files ({size}).",
+  "vset.advanced": "Advanced options",
 };
 
 export function t(key: I18nKey, vars?: Record<string, string | number>): string {

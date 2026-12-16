@@ -85,7 +85,7 @@ fn app_info(s: State<'_, AppState>) -> AppInfo {
 }
 
 #[tauri::command]
-fn list_notes(
+async fn list_notes(
     s: State<'_, AppState>,
     folder: Option<String>,
     query: Option<String>,
@@ -93,8 +93,9 @@ fn list_notes(
     include_subfolders: Option<bool>,
     tag: Option<String>,
 ) -> R<Vec<NoteRow>> {
-    s.core
-        .list_notes(
+    let core = s.core.clone();
+    blocking(move || {
+        core.list_notes(
             folder.as_deref(),
             query.as_deref(),
             trash,
@@ -102,11 +103,14 @@ fn list_notes(
             tag.as_deref(),
         )
         .map_err(err)
+    })
+    .await
 }
 
 #[tauri::command]
-fn list_folders(s: State<'_, AppState>) -> R<Vec<Folder>> {
-    s.core.folders().map_err(err)
+async fn list_folders(s: State<'_, AppState>) -> R<Vec<Folder>> {
+    let core = s.core.clone();
+    blocking(move || core.folders().map_err(err)).await
 }
 
 #[tauri::command]
@@ -115,14 +119,18 @@ fn create_note(s: State<'_, AppState>, folder: String) -> R<String> {
 }
 
 #[tauri::command]
-fn note_snapshot(s: State<'_, AppState>, id: String) -> R<Response> {
-    Ok(Response::new(s.core.note_snapshot(&id).map_err(err)?))
+async fn note_snapshot(s: State<'_, AppState>, id: String) -> R<Response> {
+    let core = s.core.clone();
+    let bytes = blocking(move || core.note_snapshot(&id).map_err(err)).await?;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
-fn push_note_update(s: State<'_, AppState>, request: Request<'_>) -> R<()> {
+async fn push_note_update(s: State<'_, AppState>, request: Request<'_>) -> R<()> {
     let id = header(&request, "x-note-id")?;
-    s.core.push_note_update(&id, &raw_body(&request)?).map_err(err)
+    let bytes = raw_body(&request)?.into_owned();
+    let core = s.core.clone();
+    blocking(move || core.push_note_update(&id, &bytes).map_err(err)).await
 }
 
 #[tauri::command]
@@ -161,8 +169,9 @@ fn move_folder(s: State<'_, AppState>, id: String, parent_id: String) -> R<()> {
 }
 
 #[tauri::command]
-fn list_tags(s: State<'_, AppState>) -> R<Vec<TagCount>> {
-    s.core.list_tags().map_err(err)
+async fn list_tags(s: State<'_, AppState>) -> R<Vec<TagCount>> {
+    let core = s.core.clone();
+    blocking(move || core.list_tags().map_err(err)).await
 }
 
 #[tauri::command]
@@ -176,13 +185,15 @@ fn remove_note_tag(s: State<'_, AppState>, id: String, tag: String, vault: Optio
 }
 
 #[tauri::command]
-fn move_note_to_vault(s: State<'_, AppState>, id: String) -> R<String> {
-    s.core.move_note_to_vault(&id).map_err(err)
+async fn move_note_to_vault(s: State<'_, AppState>, id: String) -> R<String> {
+    let core = s.core.clone();
+    blocking(move || core.move_note_to_vault(&id).map_err(err)).await
 }
 
 #[tauri::command]
-fn list_quick_tasks(s: State<'_, AppState>) -> R<Vec<QuickTask>> {
-    s.core.list_quick_tasks().map_err(err)
+async fn list_quick_tasks(s: State<'_, AppState>) -> R<Vec<QuickTask>> {
+    let core = s.core.clone();
+    blocking(move || core.list_quick_tasks().map_err(err)).await
 }
 
 #[tauri::command]
@@ -215,8 +226,9 @@ fn clear_completed_quick_tasks(s: State<'_, AppState>, scope: String, today: Str
 }
 
 #[tauri::command]
-fn list_note_checklists(s: State<'_, AppState>) -> R<Vec<NoteChecklist>> {
-    s.core.list_note_checklists().map_err(err)
+async fn list_note_checklists(s: State<'_, AppState>) -> R<Vec<NoteChecklist>> {
+    let core = s.core.clone();
+    blocking(move || core.list_note_checklists().map_err(err)).await
 }
 
 #[tauri::command]
@@ -296,16 +308,20 @@ struct AttachmentInfo {
 }
 
 #[tauri::command]
-fn add_attachment(s: State<'_, AppState>, request: Request<'_>) -> R<AttachmentInfo> {
+async fn add_attachment(s: State<'_, AppState>, request: Request<'_>) -> R<AttachmentInfo> {
     let name = header(&request, "x-name")?;
     let mime = header(&request, "x-mime").unwrap_or_default();
-    let r = s.core.add_attachment(&raw_body(&request)?).map_err(err)?;
+    let bytes = raw_body(&request)?.into_owned();
+    let core = s.core.clone();
+    let r = blocking(move || core.add_attachment(&bytes).map_err(err)).await?;
     Ok(AttachmentInfo { hash: r.hash, key: r.key, size: r.size, name, mime })
 }
 
 #[tauri::command]
-fn read_attachment(s: State<'_, AppState>, hash: String, key: String) -> R<Response> {
-    Ok(Response::new(s.core.read_attachment(&hash, &key).map_err(err)?))
+async fn read_attachment(s: State<'_, AppState>, hash: String, key: String) -> R<Response> {
+    let core = s.core.clone();
+    let bytes = blocking(move || core.read_attachment(&hash, &key).map_err(err)).await?;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
@@ -404,8 +420,9 @@ fn vault_set_autolock(s: State<'_, AppState>, secs: u64) -> R<()> {
 }
 
 #[tauri::command]
-fn vault_list(s: State<'_, AppState>, query: Option<String>, trash: bool) -> R<Vec<NoteRow>> {
-    s.core.vault_list(query.as_deref(), trash).map_err(err)
+async fn vault_list(s: State<'_, AppState>, query: Option<String>, trash: bool) -> R<Vec<NoteRow>> {
+    let core = s.core.clone();
+    blocking(move || core.vault_list(query.as_deref(), trash).map_err(err)).await
 }
 
 #[tauri::command]
@@ -414,14 +431,18 @@ fn vault_create_note(s: State<'_, AppState>) -> R<String> {
 }
 
 #[tauri::command]
-fn vault_note_snapshot(s: State<'_, AppState>, id: String) -> R<Response> {
-    Ok(Response::new(s.core.vault_note_snapshot(&id).map_err(err)?))
+async fn vault_note_snapshot(s: State<'_, AppState>, id: String) -> R<Response> {
+    let core = s.core.clone();
+    let bytes = blocking(move || core.vault_note_snapshot(&id).map_err(err)).await?;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
-fn vault_push_update(s: State<'_, AppState>, request: Request<'_>) -> R<()> {
+async fn vault_push_update(s: State<'_, AppState>, request: Request<'_>) -> R<()> {
     let id = header(&request, "x-note-id")?;
-    s.core.vault_push_update(&id, &raw_body(&request)?).map_err(err)
+    let bytes = raw_body(&request)?.into_owned();
+    let core = s.core.clone();
+    blocking(move || core.vault_push_update(&id, &bytes).map_err(err)).await
 }
 
 #[tauri::command]

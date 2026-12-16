@@ -1,19 +1,36 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ChevronLeft, Download, Fingerprint, KeyRound, Lock, Printer, QrCode, ShieldCheck } from "@lucide/svelte";
+  import {
+    ChevronLeft,
+    Download,
+    Eye,
+    EyeOff,
+    Fingerprint,
+    KeyRound,
+    Lock,
+    Menu,
+    Printer,
+    QrCode,
+    ShieldCheck,
+  } from "@lucide/svelte";
   import { api, errorText, passwordScore, type BioStatus, type PickedFile, type VaultStatus } from "../lib/api";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { t } from "../lib/i18n";
   import { printRecoverySheet, saveRecoverySheet } from "../lib/recoverySheet";
 
   let {
     status,
     narrow,
-    onback,
+    showDrawerToggle = false,
+    onopenDrawer,
+    onback: _onback,
     onopened,
     hold,
   }: {
     status: VaultStatus;
     narrow: boolean;
+    showDrawerToggle?: boolean;
+    onopenDrawer?: () => void;
     onback: () => void;
     onopened: () => void;
     /** Keeps this screen up while the recovery words are shown (the vault is already open). */
@@ -26,6 +43,7 @@
   const mode = $derived<Mode>(modeOverride ?? (status.exists ? "unlock" : "create"));
   let password = $state("");
   let confirm2 = $state("");
+  let showPw = $state(false);
   let wordCount = $state<12 | 24>(12);
   let words = $state("");
   let recoveryWords = $state<string[]>([]);
@@ -37,11 +55,28 @@
   let info = $state<string | null>(null);
   let bio = $state<BioStatus | null>(null);
   let backupFile = $state<PickedFile | null>(null);
+  let unlockInput = $state<HTMLInputElement | null>(null);
 
   const isAndroid = /android/i.test(navigator.userAgent);
 
   const score = $derived(passwordScore(password));
   const scoreKeys = ["vault.score0", "vault.score1", "vault.score2", "vault.score3", "vault.score4"] as const;
+
+  $effect(() => {
+    if (!narrow && mode === "unlock") {
+      unlockInput?.focus();
+    }
+  });
+
+  function switchMode(next: "recover" | "unlock" | null) {
+    password = "";
+    confirm2 = "";
+    words = "";
+    showPw = false;
+    error = null;
+    if (next === null) backupFile = null;
+    modeOverride = next;
+  }
 
   onMount(() => {
     // offer the fingerprint right away, like other password apps — once the app is on screen
@@ -78,7 +113,7 @@
   const create = () =>
     run(async () => {
       if (password !== confirm2) throw t("vault.pwMismatch");
-      if (score < 2 && !window.confirm(t("vault.weakConfirm"))) return;
+      if (score < 2 && !(await confirmAction({ message: t("vault.weakConfirm"), confirmLabel: t("common.confirm") }))) return;
       hold(true);
       let w: string;
       try {
@@ -254,9 +289,27 @@
 </script>
 
 <div class="safe-top flex h-full min-h-0 flex-col">
-  <header class="flex items-center gap-2 border-b px-3 py-2.5" style="border-color: var(--border)">
-    {#if narrow}
-      <button class="btn" onclick={onback} title={t("common.back")}><ChevronLeft size={20} /></button>
+  <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
+    {#if narrow && (mode === "recover" || mode === "restore")}
+      <button
+        type="button"
+        class="btn"
+        onclick={() => switchMode(mode === "recover" ? "unlock" : null)}
+        title={t("common.back")}
+        aria-label={t("common.back")}
+      >
+        <ChevronLeft size={20} />
+      </button>
+    {:else if showDrawerToggle}
+      <button
+        type="button"
+        class="btn"
+        aria-label={t("nav.folders")}
+        title={t("nav.folders")}
+        onclick={() => onopenDrawer?.()}
+      >
+        <Menu size={18} />
+      </button>
     {/if}
     <h1 class="text-base font-semibold">{t("vault.title")}</h1>
   </header>
@@ -273,33 +326,64 @@
           <p style="color: var(--fg-dim)">{t("vault.createDesc")}</p>
         </div>
         <form class="flex flex-col gap-3" onsubmit={(e) => (e.preventDefault(), create())}>
-          <input
-            class="field"
-            type="password"
-            placeholder={t("vault.masterPw")}
-            bind:value={password}
-            autocomplete="new-password"
-          />
+          <div class="relative flex items-center">
+            <input
+              class="field w-full pr-10"
+              type={showPw ? "text" : "password"}
+              placeholder={t("vault.masterPw")}
+              aria-label={t("vault.masterPw")}
+              bind:value={password}
+              autocomplete="new-password"
+            />
+            <button
+              type="button"
+              class="pw-toggle"
+              aria-label={showPw ? t("vault.hidePassword") : t("vault.showPassword")}
+              aria-pressed={showPw}
+              onclick={() => (showPw = !showPw)}
+            >
+              {#if showPw}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+            </button>
+          </div>
           {#if password}
-            <div class="flex items-center gap-2 text-xs">
-              <div class="meter"><div class="fill s{score}" style="width: {score * 25}%"></div></div>
-              <span style="color: var(--fg-dim)">{t(scoreKeys[score])}</span>
+            <div class="flex flex-col gap-1 text-xs">
+              <div class="flex items-center gap-2">
+                <meter
+                  class="np-meter min-w-0 flex-1"
+                  min="0"
+                  max="4"
+                  low="2"
+                  high="3"
+                  optimum="4"
+                  value={score}
+                  aria-label={t("vault.masterPw")}
+                ></meter>
+                <span class="shrink-0" style="color: var(--fg-dim)">{t(scoreKeys[score])}</span>
+              </div>
+              {#if password.length < 8}
+                <p style="color: var(--fg-dim)">{t("vault.minLenHint")}</p>
+              {/if}
             </div>
           {/if}
           <input
             class="field"
-            type="password"
+            type={showPw ? "text" : "password"}
             placeholder={t("vault.repeatPw")}
+            aria-label={t("vault.repeatPw")}
             bind:value={confirm2}
             autocomplete="new-password"
           />
           <div class="flex flex-col gap-1.5">
-            <span class="text-xs font-medium" style="color: var(--fg-dim)">{t("vault.wordsLengthLabel")}</span>
-            <div class="grid grid-cols-2 gap-2">
+            <span id="vg-word-count-label" class="text-xs font-medium" style="color: var(--fg-dim)"
+              >{t("vault.wordsLengthLabel")}</span
+            >
+            <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-labelledby="vg-word-count-label">
               <button
                 type="button"
                 class="seg-opt"
                 class:active={wordCount === 12}
+                role="radio"
+                aria-checked={wordCount === 12}
                 onclick={() => (wordCount = 12)}
               >
                 {t("vault.words12Default")}
@@ -308,19 +392,21 @@
                 type="button"
                 class="seg-opt"
                 class:active={wordCount === 24}
+                role="radio"
+                aria-checked={wordCount === 24}
                 onclick={() => (wordCount = 24)}
               >
                 {t("vault.words24")}
               </button>
             </div>
           </div>
-          <button class="primary" disabled={busy || password.length < 8 || !confirm2}>
+          <button type="submit" class="primary" disabled={busy || password.length < 8 || !confirm2}>
             {busy ? t("vault.creating") : t("vault.createBtn")}
           </button>
         </form>
         <div class="text-center text-xs" style="color: var(--fg-dim)">
           {t("vault.alreadyHave")}
-          <br />{t("vault.or")} <button class="link" onclick={pickBackup}>{t("vault.restoreLink")}</button>.
+          <br />{t("vault.or")} <button type="button" class="link" onclick={pickBackup}>{t("vault.restoreLink")}</button>.
         </div>
       {:else if mode === "words"}
         <div class="flex flex-col items-center gap-2 text-center">
@@ -329,7 +415,7 @@
           <p style="color: var(--fg-dim)">{t("vault.wordsDesc")}</p>
         </div>
         <ol class="words">
-          {#each recoveryWords as w, i}<li><span>{i + 1}</span>{w}</li>{/each}
+          {#each recoveryWords as w, i}<li><span aria-hidden="true">{i + 1}</span>{w}</li>{/each}
         </ol>
         <div class="flex flex-wrap gap-2">
           {#if !isAndroid}
@@ -343,12 +429,13 @@
             <span>{t("vault.saveSheet")}</span>
           </button>
         </div>
-        {#if sheetMsg}<p class="text-xs" style="color: var(--ok)">{sheetMsg}</p>{/if}
+        {#if sheetMsg}<p class="text-xs" role="status" style="color: var(--ok)">{sheetMsg}</p>{/if}
         <label class="flex items-start gap-2">
-          <input type="checkbox" bind:checked={saved} class="mt-0.5" />
+          <input type="checkbox" bind:checked={saved} aria-label={t("vault.wordsSaved")} class="mt-0.5" />
           <span>{t("vault.wordsSaved")}</span>
         </label>
         <button
+          type="button"
           class="primary"
           disabled={!saved}
           onclick={async () => {
@@ -361,28 +448,39 @@
           <Lock size={40} style="color: var(--accent-strong)" />
           <h2 class="text-lg font-semibold">{t("vault.lockedTitle")}</h2>
         </div>
-        {#if info}<p style="color: var(--ok)">{info}</p>{/if}
+        {#if info}<p role="status" style="color: var(--ok)">{info}</p>{/if}
         <form class="flex flex-col gap-3" onsubmit={(e) => (e.preventDefault(), unlock())}>
-          <!-- svelte-ignore a11y_autofocus -->
-          <input
-            class="field"
-            type="password"
-            placeholder={t("vault.masterPw")}
-            bind:value={password}
-            autocomplete="current-password"
-            autofocus={!narrow}
-          />
-          <button class="primary" disabled={busy || !password}>
+          <div class="relative flex items-center">
+            <input
+              bind:this={unlockInput}
+              class="field w-full pr-10"
+              type={showPw ? "text" : "password"}
+              placeholder={t("vault.masterPw")}
+              aria-label={t("vault.masterPw")}
+              bind:value={password}
+              autocomplete="current-password"
+            />
+            <button
+              type="button"
+              class="pw-toggle"
+              aria-label={showPw ? t("vault.hidePassword") : t("vault.showPassword")}
+              aria-pressed={showPw}
+              onclick={() => (showPw = !showPw)}
+            >
+              {#if showPw}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+            </button>
+          </div>
+          <button type="submit" class="primary" disabled={busy || !password}>
             {busy ? t("vault.checking") : t("vault.unlockBtn")}
           </button>
         </form>
         {#if bio?.enabled && bio.available}
-          <button class="secondary self-center" disabled={busy} onclick={unlockBio}>
+          <button type="button" class="secondary self-center" disabled={busy} onclick={unlockBio}>
             <Fingerprint size={17} />
             {bio.kind === "touch_id" ? t("vault.touchId") : t("vault.fingerprint")}
           </button>
         {/if}
-        <button class="link self-center text-xs" onclick={() => ((modeOverride = "recover"), (error = null))}>
+        <button type="button" class="link self-center text-xs" onclick={() => switchMode("recover")}>
           {t("vault.forgotPw")}
         </button>
       {:else if mode === "recover"}
@@ -392,9 +490,12 @@
           <textarea
             class="field min-h-24 font-mono text-xs"
             placeholder={t("vault.wordsPh")}
+            aria-label={t("vault.wordsPh")}
             bind:value={words}
-            spellcheck="false"
+            autocomplete="off"
+            autocorrect="off"
             autocapitalize="none"
+            spellcheck="false"
           ></textarea>
           {#if isAndroid}
             <button type="button" class="secondary self-start" disabled={busy} onclick={scanRecoveryQr}>
@@ -402,25 +503,58 @@
               <span>{t("vault.scanQr")}</span>
             </button>
           {/if}
+          <div class="relative flex items-center">
+            <input
+              class="field w-full pr-10"
+              type={showPw ? "text" : "password"}
+              placeholder={t("vault.newMasterPw")}
+              aria-label={t("vault.newMasterPw")}
+              bind:value={password}
+              autocomplete="new-password"
+            />
+            <button
+              type="button"
+              class="pw-toggle"
+              aria-label={showPw ? t("vault.hidePassword") : t("vault.showPassword")}
+              aria-pressed={showPw}
+              onclick={() => (showPw = !showPw)}
+            >
+              {#if showPw}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+            </button>
+          </div>
+          {#if password}
+            <div class="flex flex-col gap-1 text-xs">
+              <div class="flex items-center gap-2">
+                <meter
+                  class="np-meter min-w-0 flex-1"
+                  min="0"
+                  max="4"
+                  low="2"
+                  high="3"
+                  optimum="4"
+                  value={score}
+                  aria-label={t("vault.masterPw")}
+                ></meter>
+                <span class="shrink-0" style="color: var(--fg-dim)">{t(scoreKeys[score])}</span>
+              </div>
+              {#if password.length < 8}
+                <p style="color: var(--fg-dim)">{t("vault.minLenHint")}</p>
+              {/if}
+            </div>
+          {/if}
           <input
             class="field"
-            type="password"
-            placeholder={t("vault.newMasterPw")}
-            bind:value={password}
-            autocomplete="new-password"
-          />
-          <input
-            class="field"
-            type="password"
+            type={showPw ? "text" : "password"}
             placeholder={t("vault.repeatPw")}
+            aria-label={t("vault.repeatPw")}
             bind:value={confirm2}
             autocomplete="new-password"
           />
-          <button class="primary" disabled={busy || !words.trim() || password.length < 8}>
+          <button type="submit" class="primary" disabled={busy || !words.trim() || password.length < 8 || !confirm2}>
             {busy ? t("vault.checking") : t("vault.recoverBtn")}
           </button>
         </form>
-        <button class="link self-center text-xs" onclick={() => ((modeOverride = "unlock"), (error = null))}>
+        <button type="button" class="link self-center text-xs" onclick={() => switchMode("unlock")}>
           {t("common.back")}
         </button>
       {:else if mode === "restore"}
@@ -429,18 +563,30 @@
           {t("vault.restoreDescPrefix")} <b>{backupFile?.name}</b>. {t("vault.restoreDescSuffix")}
         </p>
         <form class="flex flex-col gap-3" onsubmit={(e) => (e.preventDefault(), restore())}>
-          <input
-            class="field"
-            type="password"
-            placeholder={t("vault.masterPw")}
-            bind:value={password}
-            autocomplete="current-password"
-          />
-          <button class="primary" disabled={busy || !password}>
+          <div class="relative flex items-center">
+            <input
+              class="field w-full pr-10"
+              type={showPw ? "text" : "password"}
+              placeholder={t("vault.masterPw")}
+              aria-label={t("vault.masterPw")}
+              bind:value={password}
+              autocomplete="current-password"
+            />
+            <button
+              type="button"
+              class="pw-toggle"
+              aria-label={showPw ? t("vault.hidePassword") : t("vault.showPassword")}
+              aria-pressed={showPw}
+              onclick={() => (showPw = !showPw)}
+            >
+              {#if showPw}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+            </button>
+          </div>
+          <button type="submit" class="primary" disabled={busy || !password}>
             {busy ? t("vault.restoring") : t("vault.restoreBtn")}
           </button>
         </form>
-        <button class="link self-center text-xs" onclick={() => ((modeOverride = null), (error = null))}>
+        <button type="button" class="link self-center text-xs" onclick={() => switchMode(null)}>
           {t("common.cancel")}
         </button>
       {:else if mode === "bioPrompt"}
@@ -483,6 +629,20 @@
     padding: 5px;
     border-radius: 6px;
     color: var(--fg-dim);
+  }
+  .pw-toggle {
+    position: absolute;
+    right: 0.35rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.35rem;
+    border-radius: 6px;
+    color: var(--fg-dim);
+  }
+  .pw-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
   .primary,
   .secondary {
@@ -536,28 +696,6 @@
     text-decoration: underline;
     text-underline-offset: 2px;
   }
-  .meter {
-    flex: 1;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--bg-hover);
-    overflow: hidden;
-  }
-  .fill {
-    height: 100%;
-    transition: width 0.2s;
-  }
-  .s0,
-  .s1 {
-    background: var(--danger);
-  }
-  .s2 {
-    background: var(--warn);
-  }
-  .s3,
-  .s4 {
-    background: var(--ok);
-  }
   .words {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -574,6 +712,7 @@
     display: inline-block;
     width: 1.6rem;
     color: var(--fg-dim);
+    user-select: none;
   }
   @media (max-width: 420px) {
     .words {

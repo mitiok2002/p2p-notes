@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { X } from "@lucide/svelte";
+  import { FileText, X } from "@lucide/svelte";
   import {
     api,
     onCoreEvent,
@@ -14,10 +14,12 @@
     type View,
   } from "./lib/api";
   import { notifyBlobReady } from "./lib/editor";
+  import { confirmState, settleConfirm } from "./lib/confirm.svelte";
   import { t } from "./lib/i18n";
   import { initPrefs } from "./lib/prefs";
   import { initUpdater, updater, dismissUpdateBanner } from "./lib/updater.svelte";
   import Sidebar from "./components/Sidebar.svelte";
+  import MobileTabBar from "./components/MobileTabBar.svelte";
   import NoteList from "./components/NoteList.svelte";
   import NoteEditor from "./components/NoteEditor.svelte";
   import TasksView from "./components/TasksView.svelte";
@@ -25,6 +27,7 @@
   import VaultGate from "./components/VaultGate.svelte";
   import VaultSettings from "./components/VaultSettings.svelte";
   import SettingsModal from "./components/SettingsModal.svelte";
+  import ConfirmDialog from "./components/ConfirmDialog.svelte";
 
   initPrefs();
 
@@ -37,10 +40,18 @@
   let query = $state("");
   let selected = $state<string | null>(null);
   let error = $state<string | null>(null);
-  // mobile navigation: which single pane is visible
-  let pane = $state<"sidebar" | "list" | "editor">("list");
-  let width = $state(window.innerWidth);
-  const narrow = $derived(width < 760);
+  let errorTimer: ReturnType<typeof setTimeout> | undefined;
+  let didAutoSelect = false;
+  // mobile navigation: list vs editor, slide-over folders drawer, and back stack
+  let pane = $state<"list" | "editor">("list");
+  let drawerOpen = $state(false);
+  let editorReturnView = $state<View | null>(null);
+  let hasHistoryTrap = $state(false);
+  let programmaticBack = $state(false);
+  const narrowQuery = window.matchMedia("(max-width: 759px)");
+  const mediumQuery = window.matchMedia("(min-width: 760px) and (max-width: 1023px)");
+  let narrow = $state(narrowQuery.matches);
+  let medium = $state(mediumQuery.matches);
 
   // remote changes for the open note
   let remote = $state<{ id: string; data: string; n: number } | null>(null);
@@ -59,13 +70,37 @@
   let gateHold = $state(false);
   const inVault = $derived(view.kind === "vault");
   const gateShown = $derived(inVault && (!vault?.unlocked || gateHold));
+  const showBottomNav = $derived(
+    narrow && !settingsOpen && !vaultSettings && !(pane === "editor" && selected !== null),
+  );
+  const canGoBack = $derived(
+    narrow &&
+      Boolean(
+        confirmState.current ||
+          settingsOpen ||
+          drawerOpen ||
+          (pane === "editor" && selected !== null) ||
+          (inVault && vaultSettings) ||
+          activeTag !== null ||
+          (inVault && vaultTrash) ||
+          query.trim() !== "" ||
+          view.kind !== "all",
+      ),
+  );
   let toastText = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let manualVaultLock = false;
 
   const showError = (e: unknown) => {
     error = errorText(e);
-    setTimeout(() => (error = null), 6000);
+    clearTimeout(errorTimer);
+    errorTimer = setTimeout(() => (error = null), 6000);
   };
+
+  function dismissError() {
+    clearTimeout(errorTimer);
+    error = null;
+  }
 
   async function refreshNotes() {
     try {
@@ -77,6 +112,12 @@
         notes = [];
       } else {
         notes = await api.listNotes(folder, q, view.kind === "trash", true, activeTag);
+        if (!didAutoSelect) {
+          didAutoSelect = true;
+          if (!narrow && view.kind === "all" && selected === null && notes.length > 0) {
+            selected = notes[0].id;
+          }
+        }
       }
     } catch (e) {
       showError(e);
@@ -122,15 +163,34 @@
   }
 
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingBackgroundRefresh = false;
   function scheduleRefresh() {
+    if (narrow && pane === "editor") {
+      clearTimeout(refreshTimer);
+      pendingBackgroundRefresh = true;
+      return;
+    }
     clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
       refreshNotes();
       refreshFolders();
       refreshTags();
       refreshTasksCount();
-    }, 150);
+    }, 300);
   }
+
+  $effect(() => {
+    const isNarrow = narrow;
+    const curPane = pane;
+    if (!(isNarrow && curPane === "editor") && pendingBackgroundRefresh) {
+      pendingBackgroundRefresh = false;
+      clearTimeout(refreshTimer);
+      refreshNotes();
+      refreshFolders();
+      refreshTags();
+      refreshTasksCount();
+    }
+  });
 
   $effect(() => {
     // re-query when the view, tag filter, or search changes
@@ -145,9 +205,22 @@
   $effect(() => {
     const protect =
       view.kind === "vault" &&
-      (!narrow || pane !== "sidebar") &&
+      !drawerOpen &&
       Boolean(vault?.unlocked || gateHold);
     api.setScreenProtected(protect).catch(() => {});
+  });
+
+  $effect(() => {
+    if (canGoBack) {
+      if (!hasHistoryTrap && !programmaticBack) {
+        history.pushState({ npNav: true }, "");
+        hasHistoryTrap = true;
+      }
+    } else if (hasHistoryTrap && !programmaticBack) {
+      hasHistoryTrap = false;
+      programmaticBack = true;
+      history.back();
+    }
   });
 
   async function refreshVault() {
@@ -159,10 +232,18 @@
   }
 
   function vaultLocked() {
-    if (view.kind === "vault") {
+    if (manualVaultLock) {
+      manualVaultLock = false;
+      view = { kind: "all" };
       selected = null;
       vaultSettings = false;
-      if (narrow) pane = "editor";
+      vaultTrash = false;
+      pane = "list";
+      window.dispatchEvent(new CustomEvent("notes-toast", { detail: t("vault.lockedToast") }));
+    } else if (view.kind === "vault") {
+      selected = null;
+      vaultSettings = false;
+      if (narrow) pane = "list";
     }
     refreshVault();
   }
@@ -180,14 +261,27 @@
   }
 
   onMount(() => {
-    initPrefs();
     const stopUpdater = initUpdater();
-    const onResize = () => (width = window.innerWidth);
-    window.addEventListener("resize", onResize);
+    narrow = narrowQuery.matches;
+    medium = mediumQuery.matches;
+    const onNarrowChange = (e: MediaQueryListEvent) => {
+      narrow = e.matches;
+      if (!e.matches && !medium) drawerOpen = false;
+    };
+    const onMediumChange = (e: MediaQueryListEvent) => {
+      medium = e.matches;
+      if (!e.matches && !narrow) drawerOpen = false;
+    };
+    narrowQuery.addEventListener("change", onNarrowChange);
+    mediumQuery.addEventListener("change", onMediumChange);
     const onPop = () => {
-      if (!backEntry) return;
-      backEntry = false;
-      leaveEditorPane();
+      if (programmaticBack) {
+        programmaticBack = false;
+        return;
+      }
+      if (!hasHistoryTrap) return;
+      hasHistoryTrap = false;
+      handleMobileBack();
     };
     window.addEventListener("popstate", onPop);
     document.addEventListener("visibilitychange", onVisibility);
@@ -197,6 +291,10 @@
       toastTimer = setTimeout(() => (toastText = null), 3500);
     };
     window.addEventListener("notes-toast", onToast);
+    const onErrorEvent = (e: Event) => {
+      showError((e as CustomEvent<unknown>).detail);
+    };
+    window.addEventListener("notes-error", onErrorEvent);
     api.info().then((i) => (info = i), showError);
     refreshVault();
     refreshFolders();
@@ -240,10 +338,12 @@
     return () => {
       stopUpdater();
       clearInterval(devicesTimer);
-      window.removeEventListener("resize", onResize);
+      narrowQuery.removeEventListener("change", onNarrowChange);
+      mediumQuery.removeEventListener("change", onMediumChange);
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("notes-toast", onToast);
+      window.removeEventListener("notes-error", onErrorEvent);
       un.then((f) => f());
     };
   });
@@ -251,6 +351,7 @@
   function selectView(v: View) {
     const prev = selected;
     if (prev && view.kind !== v.kind) leaveNote(prev, view.kind === "vault");
+    editorReturnView = null;
     view = v;
     query = "";
     vaultTrash = false;
@@ -258,17 +359,14 @@
     if (v.kind === "tasks" || v.kind === "devices" || v.kind === "vault" || v.kind === "trash") {
       activeTag = null;
     }
-    if (v.kind === "devices" || (v.kind === "vault" && !vault?.unlocked)) {
+    if (v.kind === "devices" || (v.kind === "vault" && !vault?.unlocked) || v.kind === "tasks") {
       selected = null;
-      pane = "editor";
-      pushBack();
-    } else {
-      if (v.kind === "tasks") selected = null;
-      pane = "list";
     }
+    pane = "list";
   }
 
   function selectTag(tag: string | null) {
+    editorReturnView = null;
     activeTag = tag;
     if (tag && (view.kind === "tasks" || view.kind === "devices" || view.kind === "vault" || view.kind === "trash")) {
       view = { kind: "all" };
@@ -280,25 +378,70 @@
   function openNote(id: string) {
     selected = id;
     pane = "editor";
-    pushBack();
   }
 
-  // Phone layout: the system Back gesture walks the webview history, so opening a note (or the
-  // devices page) adds an entry and Back returns to the list instead of closing the app.
-  let backEntry = false;
-  function pushBack() {
-    if (narrow && !backEntry) {
-      history.pushState({ notes: "editor" }, "");
-      backEntry = true;
+  function handleMobileBack() {
+    const openPopover = document.querySelector("[popover]:popover-open");
+    if (openPopover instanceof HTMLElement) {
+      openPopover.hidePopover();
+      return;
+    }
+    if (confirmState.current) {
+      settleConfirm(false);
+      return;
+    }
+    if (settingsOpen) {
+      settingsOpen = false;
+      return;
+    }
+    const openDialog = document.querySelector("dialog[open]");
+    if (openDialog instanceof HTMLDialogElement) {
+      openDialog.close();
+      return;
+    }
+    if (drawerOpen) {
+      drawerOpen = false;
+      return;
+    }
+    if (pane === "editor" && selected !== null) {
+      closeEditor();
+      return;
+    }
+    if (inVault && vaultSettings) {
+      vaultSettings = false;
+      pane = "list";
+      return;
+    }
+    if (view.kind === "tasks" && pane === "editor") {
+      pane = "list";
+      return;
+    }
+    if (query.trim() !== "") {
+      query = "";
+      return;
+    }
+    if (activeTag !== null) {
+      activeTag = null;
+      return;
+    }
+    if (inVault && vaultTrash) {
+      vaultTrash = false;
+      selected = null;
+      return;
+    }
+    if (view.kind !== "all") {
+      view = { kind: "all" };
+      selected = null;
+      pane = "list";
     }
   }
+
   function back() {
-    if (backEntry) history.back();
-    else leaveEditorPane();
-  }
-  function leaveEditorPane() {
-    if (view.kind === "devices" || gateShown) pane = "sidebar";
-    else if (view.kind === "tasks") pane = "list";
+    if (narrow) {
+      handleMobileBack();
+      return;
+    }
+    if (view.kind === "tasks") pane = "list";
     else if (vaultSettings) {
       vaultSettings = false;
       pane = "list";
@@ -307,6 +450,7 @@
 
   async function newNote() {
     try {
+      editorReturnView = null;
       if (view.kind === "vault") {
         vaultTrash = false;
         vaultSettings = false;
@@ -343,6 +487,10 @@
 
   function closeEditor() {
     const prev = selected;
+    if (editorReturnView) {
+      view = editorReturnView;
+      editorReturnView = null;
+    }
     selected = null;
     pane = "list";
     if (prev) leaveNote(prev);
@@ -361,7 +509,27 @@
     if (prev) leaveNote(prev);
     vaultSettings = true;
     pane = "editor";
-    pushBack();
+  }
+
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    onActivity();
+    if (e.key === "Escape" && (narrow || medium) && drawerOpen && !document.querySelector("dialog[open]")) {
+      e.preventDefault();
+      drawerOpen = false;
+      return;
+    }
+    if (
+      (e.metaKey || e.ctrlKey) &&
+      !e.altKey &&
+      e.key.toLowerCase() === "n" &&
+      !settingsOpen &&
+      !confirmState.current &&
+      !gateShown &&
+      !document.querySelector("dialog[open]")
+    ) {
+      e.preventDefault();
+      newNote();
+    }
   }
 
   const selectedRow = $derived(notes.find((n) => n.id === selected) ?? null);
@@ -395,157 +563,265 @@
   );
 </script>
 
-<div class="flex h-full w-full overflow-hidden">
-  {#if !narrow || pane === "sidebar"}
-    <Sidebar
-      {folders}
-      {tags}
-      {openTasksCount}
-      {pairedDevicesCount}
-      {onlineDevicesCount}
-      {view}
-      {activeTag}
-      {narrow}
-      vaultOpen={vault?.unlocked ?? false}
-      hasUpdate={Boolean(updater.available)}
-      onselect={selectView}
-      onselectTag={selectTag}
-      onopenSettings={() => (settingsOpen = true)}
-      onerror={showError}
-      onchanged={() => {
-        refreshFolders();
-        refreshNotes();
-        refreshTags();
-      }}
-    />
-  {/if}
-
-  {#if view.kind === "tasks"}
-    {#if !narrow || pane === "list" || pane === "editor"}
-      <TasksView
-        {narrow}
-        pane={pane === "editor" ? "editor" : "list"}
-        tick={tasksTick}
-        onbackToSidebar={() => (pane = "sidebar")}
-        onopenDetail={() => {
-          pane = "editor";
-          pushBack();
-        }}
-        onbackToList={back}
-        onopenNote={(noteId, folderId) => {
-          activeTag = null;
-          view = folderId ? { kind: "folder", id: folderId } : { kind: "all" };
-          select(noteId);
-        }}
-        onerror={showError}
-        oncountsChanged={(c) => (openTasksCount = c)}
-      />
-    {/if}
-  {:else}
-    {#if view.kind !== "devices" && !gateShown && (!narrow || pane === "list")}
-      <NoteList
-        {notes}
+<div class="flex h-full w-full flex-col overflow-hidden">
+  <div class="flex min-h-0 flex-1 overflow-hidden">
+    {#if !narrow && !medium}
+      <Sidebar
         {folders}
+        {tags}
+        {openTasksCount}
+        {pairedDevicesCount}
+        {onlineDevicesCount}
         {view}
         {activeTag}
-        {title}
         {narrow}
-        trash={view.kind === "trash" || (inVault && vaultTrash)}
-        vault={inVault
-          ? {
-              onlock: () => api.vaultLock(),
-              onsettings: openVaultSettings,
-              ontrash: () => {
-                vaultTrash = !vaultTrash;
-                selected = null;
-              },
-            }
-          : undefined}
-        bind:query
-        {selected}
-        onopen={select}
-        onnew={newNote}
-        onback={() => (pane = "sidebar")}
-        onclearTag={() => (activeTag = null)}
+        vaultOpen={vault?.unlocked ?? false}
+        hasUpdate={Boolean(updater.available)}
+        onselect={selectView}
+        onselectTag={selectTag}
+        onopenSettings={() => (settingsOpen = true)}
+        onerror={showError}
+        onchanged={() => {
+          refreshFolders();
+          refreshNotes();
+          refreshTags();
+        }}
       />
     {/if}
 
-    {#if !narrow || pane === "editor"}
-      <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
-        {#if view.kind === "devices"}
-          <Devices {info} {narrow} tick={devicesTick} onback={back} onerror={showError} />
-        {:else if gateShown && vault}
-          <VaultGate
-            status={vault}
-            {narrow}
-            onback={back}
-            hold={(on) => (gateHold = on)}
-            onopened={async () => {
-              await refreshVault();
-              if (narrow) {
-                if (backEntry) {
-                  backEntry = false;
-                  history.back();
-                }
-                pane = "list";
+    {#if view.kind === "tasks"}
+      {#if !narrow || pane === "list" || pane === "editor"}
+        <TasksView
+          {narrow}
+          showDrawerToggle={narrow || medium}
+          pane={pane === "editor" ? "editor" : "list"}
+          tick={tasksTick}
+          hasUpdate={Boolean(updater.available)}
+          onopenSettings={() => (settingsOpen = true)}
+          onbackToSidebar={() => (drawerOpen = true)}
+          onopenDetail={() => {
+            pane = "editor";
+          }}
+          onbackToList={back}
+          onopenNote={(noteId, folderId) => {
+            editorReturnView = { kind: "tasks" };
+            activeTag = null;
+            view = folderId ? { kind: "folder", id: folderId } : { kind: "all" };
+            select(noteId);
+          }}
+          onerror={showError}
+          oncountsChanged={(c) => (openTasksCount = c)}
+        />
+      {/if}
+    {:else}
+      {#if view.kind !== "devices" && !gateShown && (!narrow || pane === "list")}
+        <NoteList
+          {notes}
+          {folders}
+          {tags}
+          {view}
+          {activeTag}
+          {title}
+          {narrow}
+          showDrawerToggle={narrow || medium}
+          trash={view.kind === "trash" || (inVault && vaultTrash)}
+          hasUpdate={Boolean(updater.available)}
+          vault={inVault
+            ? {
+                onlock: async () => {
+                  manualVaultLock = true;
+                  try {
+                    await api.vaultLock();
+                    if (manualVaultLock) vaultLocked();
+                  } catch (e) {
+                    manualVaultLock = false;
+                    showError(e);
+                  }
+                },
+                onsettings: openVaultSettings,
+                ontrash: () => {
+                  vaultTrash = !vaultTrash;
+                  selected = null;
+                },
               }
-            }}
-          />
-        {:else if inVault && vaultSettings && vault}
-          <VaultSettings status={vault} {narrow} onback={back} onchanged={() => (refreshVault(), refreshNotes())} />
-        {:else if selected}
-          {#key selected}
-            <NoteEditor
-              id={selected}
-              row={selectedRow}
-              {folders}
-              allTags={editorTags}
+            : undefined}
+          bind:query
+          {selected}
+          onopen={(id) => {
+            editorReturnView = null;
+            select(id);
+          }}
+          onnew={newNote}
+          onback={() => (drawerOpen = true)}
+          onopenDrawer={() => (drawerOpen = true)}
+          onopenSettings={() => (settingsOpen = true)}
+          onselectTag={selectTag}
+          onclearTag={() => (activeTag = null)}
+        />
+      {/if}
+
+      {#if !narrow || pane === "editor" || view.kind === "devices" || gateShown}
+        <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
+          {#if view.kind === "devices"}
+            <Devices
+              {info}
               {narrow}
-              {remote}
-              vault={inVault}
-              vaultStatus={vault}
+              showDrawerToggle={medium}
+              onopenDrawer={() => (drawerOpen = true)}
+              tick={devicesTick}
               onback={back}
               onerror={showError}
-              onchanged={() => {
-                refreshNotes();
-                refreshTags();
-                refreshTasksCount();
-              }}
-              onopenSettings={() => (settingsOpen = true)}
-              onopenVault={() => selectView({ kind: "vault" })}
-              onremoved={() => {
-                if (backEntry) {
-                  backEntry = false;
-                  history.back();
+            />
+          {:else if gateShown && vault}
+            <VaultGate
+              status={vault}
+              {narrow}
+              showDrawerToggle={medium}
+              onopenDrawer={() => (drawerOpen = true)}
+              onback={back}
+              hold={(on) => (gateHold = on)}
+              onopened={async () => {
+                await refreshVault();
+                if (narrow) {
+                  pane = "list";
                 }
-                selected = null;
-                pane = "list";
-                refreshNotes();
-                refreshTags();
-                refreshTasksCount();
               }}
             />
-          {/key}
-        {:else}
-          <div class="flex flex-1 items-center justify-center text-sm" style="color: var(--fg-dim)">
-            {t("app.emptyPrompt")}
-          </div>
-        {/if}
-      </main>
+          {:else if inVault && vaultSettings && vault}
+            <VaultSettings status={vault} {narrow} onback={back} onchanged={() => (refreshVault(), refreshNotes())} />
+          {:else if selected}
+            {#key selected}
+              <NoteEditor
+                id={selected}
+                row={selectedRow}
+                {folders}
+                allTags={editorTags}
+                {narrow}
+                {remote}
+                vault={inVault}
+                vaultStatus={vault}
+                onback={back}
+                onerror={showError}
+                onchanged={() => {
+                  refreshNotes();
+                  refreshTags();
+                  refreshTasksCount();
+                }}
+                onopenSettings={() => (settingsOpen = true)}
+                onopenVault={() => selectView({ kind: "vault" })}
+                onremoved={() => {
+                  if (editorReturnView) {
+                    view = editorReturnView;
+                    editorReturnView = null;
+                  }
+                  selected = null;
+                  pane = "list";
+                  refreshNotes();
+                  refreshTags();
+                  refreshTasksCount();
+                }}
+              />
+            {/key}
+          {:else if !narrow}
+            <div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+              <FileText size={32} style="color: var(--fg-dim); opacity: 0.6" />
+              <div class="flex flex-col gap-1">
+                <p class="text-sm font-medium" style="color: var(--fg)">{t("app.emptyPrompt")}</p>
+                <p class="text-xs" style="color: var(--fg-dim)">{t("app.emptyHint")}</p>
+              </div>
+              <button
+                type="button"
+                class="mt-1 inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
+                style="background: var(--accent); color: var(--accent-fg)"
+                onclick={newNote}
+              >
+                + {t("nav.newNote")}
+              </button>
+            </div>
+          {:else}
+            <div class="flex flex-1 items-center justify-center text-sm" style="color: var(--fg-dim)">
+              {t("app.emptyPrompt")}
+            </div>
+          {/if}
+        </main>
+      {/if}
     {/if}
+  </div>
+
+  {#if showBottomNav}
+    <MobileTabBar
+      {view}
+      {openTasksCount}
+      vaultOpen={vault?.unlocked ?? false}
+      {onlineDevicesCount}
+      onselect={selectView}
+    />
   {/if}
 </div>
 
-{#if settingsOpen}
-  <SettingsModal appVersion={info?.version} onclose={() => (settingsOpen = false)} />
+{#if (narrow || medium) && drawerOpen}
+  <div
+    class="np-drawer-backdrop"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) drawerOpen = false;
+    }}
+  >
+    <div
+      class="np-drawer-panel"
+      style={medium && !narrow ? "width: 15rem" : undefined}
+      role="dialog"
+      aria-modal="true"
+      aria-label={narrow ? t("sidebar.folders") : t("app.name")}
+    >
+      <Sidebar
+        {folders}
+        {tags}
+        {openTasksCount}
+        {pairedDevicesCount}
+        {onlineDevicesCount}
+        {view}
+        {activeTag}
+        {narrow}
+        drawer={narrow}
+        vaultOpen={vault?.unlocked ?? false}
+        hasUpdate={Boolean(updater.available)}
+        onselect={(v) => {
+          drawerOpen = false;
+          selectView(v);
+        }}
+        onselectTag={(tg) => {
+          drawerOpen = false;
+          selectTag(tg);
+        }}
+        onopenSettings={() => {
+          drawerOpen = false;
+          settingsOpen = true;
+        }}
+        oncloseDrawer={() => (drawerOpen = false)}
+        onerror={showError}
+        onchanged={() => {
+          refreshFolders();
+          refreshNotes();
+          refreshTags();
+        }}
+      />
+    </div>
+  </div>
 {/if}
+
+{#if settingsOpen}
+  <SettingsModal appVersion={info?.version} {narrow} onclose={() => (settingsOpen = false)} />
+{/if}
+
+<ConfirmDialog />
 
 {#if updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
     class="fixed z-40 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg {narrow
       ? 'inset-x-3'
-      : 'right-4 bottom-4 max-w-sm'}"
-    style="{narrow ? 'bottom: calc(0.75rem + var(--safe-bottom)); ' : ''}background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
+      : 'right-4 max-w-sm'}"
+    style="bottom: calc(0.75rem + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
     role="status"
   >
     <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>
@@ -574,23 +850,33 @@
 {/if}
 
 {#if toastText}
+  {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
-    class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg px-4 py-2 text-sm text-white shadow-lg"
-    style="background: #233030"
+    class="fixed left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg border px-4 py-2 text-sm shadow-lg"
+    style="bottom: calc({hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
     role="status"
   >
     {toastText}
   </div>
 {/if}
 
-<svelte:window onkeydown={onActivity} onpointerdown={onActivity} />
+<svelte:window onkeydown={handleGlobalKeydown} onpointerdown={onActivity} />
 
 {#if error}
+  {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
-    class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg px-4 py-2 text-sm text-white shadow-lg"
-    style="background: var(--danger)"
+    class="fixed left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2 text-sm shadow-lg"
+    style="bottom: calc({toastText && hasNarrowBanner ? '7.5rem' : toastText || hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--danger-solid); color: var(--danger-fg)"
     role="alert"
   >
-    {error}
+    <span class="min-w-0 flex-1">{error}</span>
+    <button
+      type="button"
+      class="shrink-0 rounded p-0.5 opacity-85 hover:opacity-100"
+      aria-label={t("common.close")}
+      onclick={dismissError}
+    >
+      <X size={15} />
+    </button>
   </div>
 {/if}

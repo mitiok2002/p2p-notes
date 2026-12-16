@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ChevronLeft, Download, EyeOff, Printer } from "@lucide/svelte";
+  import { ChevronLeft, Download, Eye, EyeOff, Printer } from "@lucide/svelte";
   import {
     api,
     errorText,
@@ -10,6 +10,7 @@
     type PickedFile,
     type VaultStatus,
   } from "../lib/api";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { formatDate, formatSize, t } from "../lib/i18n";
   import { printRecoverySheet, saveRecoverySheet } from "../lib/recoverySheet";
 
@@ -39,8 +40,13 @@
   let imported = $state<PickedFile | null>(null);
   let restoreFile = $state<PickedFile | null>(null);
   let restorePw = $state("");
+  let showPw = $state({ old: false, next: false, next2: false, rec: false, restore: false });
+  let recOpen = $state(false);
+  let restoreOpen = $state(false);
 
   const isAndroid = /android/i.test(navigator.userAgent);
+  const newScore = $derived(passwordScore(newPw));
+  const scoreKeys = ["vault.score0", "vault.score1", "vault.score2", "vault.score3", "vault.score4"] as const;
 
   const autolockOptions = $derived([
     [60, t("vset.1m")],
@@ -72,17 +78,21 @@
   const changePassword = () =>
     act("pw", async () => {
       if (newPw !== newPw2) throw t("vset.newPwMismatch");
-      if (passwordScore(newPw) < 2 && !confirm(t("vset.weakNewConfirm"))) return;
+      if (passwordScore(newPw) < 2 && !(await confirmAction({ message: t("vset.weakNewConfirm"), confirmLabel: t("common.confirm") }))) return;
       await api.vaultChangePassword(oldPw, newPw);
       oldPw = newPw = newPw2 = "";
+      showPw.old = showPw.next = showPw.next2 = false;
       return t("vset.pwChanged");
     });
 
   const regenerateRecovery = () =>
     act("rec", async () => {
+      if (!(await confirmAction({ message: t("vset.regenConfirm"), confirmLabel: t("common.confirm"), danger: true }))) return;
       const w = await api.vaultRegenerateRecovery(recPw, recWordCount);
       recPw = "";
       recWords = w.trim().split(/\s+/);
+      recOpen = true;
+      showPw.rec = false;
     });
 
   async function printRecSheet() {
@@ -155,6 +165,7 @@
   const pickRestore = () =>
     act("restore", async () => {
       restoreFile = await api.pickFile("backup");
+      if (restoreFile) restoreOpen = true;
     });
 
   const restore = () =>
@@ -162,6 +173,7 @@
       const s = await api.restoreBackup(restoreFile!, restorePw);
       restoreFile = null;
       restorePw = "";
+      showPw.restore = false;
       onchanged();
       return t("vset.restoredSummary", {
         docs: s.docs,
@@ -173,12 +185,18 @@
 </script>
 
 {#snippet note(key: string)}
-  {#if msg[key]}<p style="color: {msg[key].ok ? 'var(--ok)' : 'var(--danger)'}">{msg[key].text}</p>{/if}
+  {#if msg[key]}
+    <p role={msg[key].ok ? "status" : "alert"} style="color: {msg[key].ok ? 'var(--ok)' : 'var(--danger)'}">
+      {msg[key].text}
+    </p>
+  {/if}
 {/snippet}
 
 <div class="safe-top flex h-full min-h-0 flex-col">
-  <header class="flex items-center gap-2 border-b px-3 py-2.5" style="border-color: var(--border)">
-    <button class="btn" onclick={onback} title={t("common.back")}><ChevronLeft size={20} /></button>
+  <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
+    <button type="button" class="btn" onclick={onback} title={t("common.back")} aria-label={t("common.back")}>
+      <ChevronLeft size={20} />
+    </button>
     <h1 class="text-base font-semibold">{t("vset.title")}</h1>
   </header>
 
@@ -208,7 +226,13 @@
           {#if bio?.available}
             <label class="flex items-center justify-between gap-3">
               <span>{bio.kind === "touch_id" ? t("vault.touchId") : t("vault.fingerprint")}</span>
-              <input type="checkbox" checked={bio.enabled} disabled={busy === "bio"} onchange={toggleBio} />
+              <input
+                type="checkbox"
+                style="accent-color: var(--accent)"
+                checked={bio.enabled}
+                disabled={busy === "bio"}
+                onchange={toggleBio}
+              />
             </label>
             <p class="dim">{t("vset.bioHint")}</p>
           {/if}
@@ -220,118 +244,88 @@
       <section>
         <h2 class="label">{t("vset.pwSection")}</h2>
         <form class="card flex flex-col gap-3 p-4" onsubmit={(e) => (e.preventDefault(), changePassword())}>
-          <input
-            class="field"
-            type="password"
-            placeholder={t("vset.curPw")}
-            bind:value={oldPw}
-            autocomplete="current-password"
-          />
-          <input
-            class="field"
-            type="password"
-            placeholder={t("vset.newPw")}
-            bind:value={newPw}
-            autocomplete="new-password"
-          />
-          <input
-            class="field"
-            type="password"
-            placeholder={t("vset.newPw2")}
-            bind:value={newPw2}
-            autocomplete="new-password"
-          />
-          <button class="primary self-start" disabled={busy === "pw" || !oldPw || newPw.length < 8}>
+          <div class="relative flex items-center">
+            <input
+              class="field w-full pr-10"
+              type={showPw.old ? "text" : "password"}
+              placeholder={t("vset.curPw")}
+              aria-label={t("vset.curPw")}
+              bind:value={oldPw}
+              autocomplete="current-password"
+            />
+            <button
+              type="button"
+              class="pw-toggle"
+              aria-label={showPw.old ? t("vault.hidePassword") : t("vault.showPassword")}
+              aria-pressed={showPw.old}
+              onclick={() => (showPw.old = !showPw.old)}
+            >
+              {#if showPw.old}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+            </button>
+          </div>
+          <div class="relative flex items-center">
+            <input
+              class="field w-full pr-10"
+              type={showPw.next ? "text" : "password"}
+              placeholder={t("vset.newPw")}
+              aria-label={t("vset.newPw")}
+              bind:value={newPw}
+              autocomplete="new-password"
+            />
+            <button
+              type="button"
+              class="pw-toggle"
+              aria-label={showPw.next ? t("vault.hidePassword") : t("vault.showPassword")}
+              aria-pressed={showPw.next}
+              onclick={() => (showPw.next = !showPw.next)}
+            >
+              {#if showPw.next}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+            </button>
+          </div>
+          {#if newPw}
+            <div class="flex flex-col gap-1 text-xs">
+              <div class="flex items-center gap-2">
+                <meter
+                  class="np-meter min-w-0 flex-1"
+                  min="0"
+                  max="4"
+                  low="2"
+                  high="3"
+                  optimum="4"
+                  value={newScore}
+                  aria-label={t("vset.newPw")}
+                ></meter>
+                <span class="shrink-0" style="color: var(--fg-dim)">{t(scoreKeys[newScore])}</span>
+              </div>
+              {#if newPw.length < 8}
+                <p style="color: var(--fg-dim)">{t("vault.minLenHint")}</p>
+              {/if}
+            </div>
+          {/if}
+          <div class="relative flex items-center">
+            <input
+              class="field w-full pr-10"
+              type={showPw.next2 ? "text" : "password"}
+              placeholder={t("vset.newPw2")}
+              aria-label={t("vset.newPw2")}
+              bind:value={newPw2}
+              autocomplete="new-password"
+            />
+            <button
+              type="button"
+              class="pw-toggle"
+              aria-label={showPw.next2 ? t("vault.hidePassword") : t("vault.showPassword")}
+              aria-pressed={showPw.next2}
+              onclick={() => (showPw.next2 = !showPw.next2)}
+            >
+              {#if showPw.next2}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+            </button>
+          </div>
+          <button type="submit" class="primary self-start" disabled={busy === "pw" || !oldPw || newPw.length < 8 || !newPw2}>
             {busy === "pw" ? t("vset.changingPw") : t("vset.changePwBtn")}
           </button>
           {@render note("pw")}
         </form>
-      </section>
-
-      <section>
-        <h2 class="label">{t("vset.recSection")}</h2>
-        <div class="card flex flex-col gap-3 p-4">
-          <p class="dim">{t("vset.recDesc")}</p>
-          <form class="flex flex-col gap-3" onsubmit={(e) => (e.preventDefault(), regenerateRecovery())}>
-            <input
-              class="field"
-              type="password"
-              placeholder={t("vset.curPw")}
-              bind:value={recPw}
-              autocomplete="current-password"
-            />
-            <div class="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                class="seg-opt"
-                class:active={recWordCount === 12}
-                onclick={() => (recWordCount = 12)}
-              >
-                {t("vault.words12Short")}
-              </button>
-              <button
-                type="button"
-                class="seg-opt"
-                class:active={recWordCount === 24}
-                onclick={() => (recWordCount = 24)}
-              >
-                {t("vault.words24Short")}
-              </button>
-            </div>
-            <button class="primary self-start" disabled={busy === "rec" || !recPw}>
-              {busy === "rec" ? t("vset.recRegenerating") : t("vset.recRegenerateBtn")}
-            </button>
-          </form>
-
-          {#if recWords}
-            <div class="warn text-xs">{t("vset.recOldInvalid")}</div>
-            <ol class="words">
-              {#each recWords as w, i}<li><span>{i + 1}</span>{w}</li>{/each}
-            </ol>
-            <div class="flex flex-wrap gap-2">
-              {#if !isAndroid}
-                <button type="button" class="secondary" disabled={recSheetBusy} onclick={printRecSheet}>
-                  <Printer size={15} />
-                  <span>{t("vault.printSheet")}</span>
-                </button>
-              {/if}
-              <button type="button" class="secondary" disabled={recSheetBusy} onclick={saveRecSheet}>
-                <Download size={15} />
-                <span>{t("vault.saveSheet")}</span>
-              </button>
-              <button
-                type="button"
-                class="secondary"
-                onclick={() => {
-                  recWords = null;
-                  msg = { ...msg, rec: undefined as never };
-                }}
-              >
-                <EyeOff size={15} />
-                <span>{t("vset.recHideWords")}</span>
-              </button>
-            </div>
-          {/if}
-
-          {@render note("rec")}
-        </div>
-      </section>
-
-      <section>
-        <h2 class="label">{t("vset.bwSection")}</h2>
-        <div class="card flex flex-col gap-3 p-4">
-          <p class="dim">{t("vset.bwDesc")}</p>
-          <button class="primary self-start" disabled={busy === "bw"} onclick={importBw}>
-            {busy === "bw" ? t("vset.bwImporting") : t("vset.bwPick")}
-          </button>
-          {@render note("bw")}
-          {#if imported}
-            <div class="warn">
-              {t("vset.bwWarn")}
-              <button class="danger" onclick={deleteExport}>{t("vset.bwDeleteFile", { name: imported.name })}</button>
-            </div>
-          {/if}
-        </div>
       </section>
 
       <section>
@@ -340,14 +334,18 @@
           <p class="dim">{t("vset.backupDesc")}</p>
           {#if backup?.last}<p>{t("vset.lastBackup", { date: formatDate(backup.last) })}</p>{/if}
           <div class="flex flex-wrap gap-2">
-            <button class="primary" disabled={busy === "backup"} onclick={backupNow}>
+            <button type="button" class="primary" disabled={busy === "backup"} onclick={backupNow}>
               {busy === "backup" ? t("vset.saving") : t("vset.saveCopy")}
             </button>
             {#if backup?.auto_supported}
               {#if backup.dir}
-                <button class="secondary" onclick={() => chooseDir(true)}>{t("vset.disableWeekly")}</button>
+                <button type="button" class="secondary" disabled={busy === "backup"} onclick={() => chooseDir(true)}>
+                  {t("vset.disableWeekly")}
+                </button>
               {:else}
-                <button class="secondary" onclick={() => chooseDir(false)}>{t("vset.weeklyInDir")}</button>
+                <button type="button" class="secondary" disabled={busy === "backup"} onclick={() => chooseDir(false)}>
+                  {t("vset.weeklyInDir")}
+                </button>
               {/if}
             {/if}
           </div>
@@ -357,26 +355,161 @@
       </section>
 
       <section>
-        <h2 class="label">{t("vset.restoreSection")}</h2>
-        <div class="card flex flex-col gap-3 p-4">
-          {#if restoreFile}
-            <p>{t("vset.restoreFileLabel")} <b>{restoreFile.name}</b></p>
-            <form class="flex flex-col gap-3" onsubmit={(e) => (e.preventDefault(), restore())}>
-              <input class="field" type="password" placeholder={t("vset.backupPw")} bind:value={restorePw} />
-              <div class="flex gap-2">
-                <button class="primary" disabled={busy === "restore" || !restorePw}>
-                  {busy === "restore" ? t("vault.restoring") : t("vault.restoreBtn")}
+        <h2 class="label">{t("vset.advanced")}</h2>
+        <div class="flex flex-col gap-3">
+          <details class="card p-4" bind:open={recOpen}>
+            <summary class="cursor-pointer font-medium select-none">{t("vset.recSection")}</summary>
+            <div class="mt-3 flex flex-col gap-3">
+              <p class="dim">{t("vset.recDesc")}</p>
+              <form class="flex flex-col gap-3" onsubmit={(e) => (e.preventDefault(), regenerateRecovery())}>
+                <div class="relative flex items-center">
+                  <input
+                    class="field w-full pr-10"
+                    type={showPw.rec ? "text" : "password"}
+                    placeholder={t("vset.curPw")}
+                    aria-label={t("vset.curPw")}
+                    bind:value={recPw}
+                    autocomplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    class="pw-toggle"
+                    aria-label={showPw.rec ? t("vault.hidePassword") : t("vault.showPassword")}
+                    aria-pressed={showPw.rec}
+                    onclick={() => (showPw.rec = !showPw.rec)}
+                  >
+                    {#if showPw.rec}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+                  </button>
+                </div>
+                <div class="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t("vault.wordsLengthLabel")}>
+                  <button
+                    type="button"
+                    class="seg-opt"
+                    class:active={recWordCount === 12}
+                    role="radio"
+                    aria-checked={recWordCount === 12}
+                    onclick={() => (recWordCount = 12)}
+                  >
+                    {t("vault.words12Short")}
+                  </button>
+                  <button
+                    type="button"
+                    class="seg-opt"
+                    class:active={recWordCount === 24}
+                    role="radio"
+                    aria-checked={recWordCount === 24}
+                    onclick={() => (recWordCount = 24)}
+                  >
+                    {t("vault.words24Short")}
+                  </button>
+                </div>
+                <button type="submit" class="primary self-start" disabled={busy === "rec" || !recPw}>
+                  {busy === "rec" ? t("vset.recRegenerating") : t("vset.recRegenerateBtn")}
                 </button>
-                <button type="button" class="secondary" onclick={() => (restoreFile = null)}>
-                  {t("common.cancel")}
-                </button>
-              </div>
-            </form>
-          {:else}
-            <p class="dim">{t("vset.restoreHint")}</p>
-            <button class="secondary self-start" onclick={pickRestore}>{t("vset.pickBackup")}</button>
-          {/if}
-          {@render note("restore")}
+              </form>
+
+              {#if recWords}
+                <div class="warn text-xs">{t("vset.recOldInvalid")}</div>
+                <ol class="words">
+                  {#each recWords as w, i}<li><span aria-hidden="true">{i + 1}</span>{w}</li>{/each}
+                </ol>
+                <div class="flex flex-wrap gap-2">
+                  {#if !isAndroid}
+                    <button type="button" class="secondary" disabled={recSheetBusy} onclick={printRecSheet}>
+                      <Printer size={15} />
+                      <span>{t("vault.printSheet")}</span>
+                    </button>
+                  {/if}
+                  <button type="button" class="secondary" disabled={recSheetBusy} onclick={saveRecSheet}>
+                    <Download size={15} />
+                    <span>{t("vault.saveSheet")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="secondary"
+                    onclick={() => {
+                      recWords = null;
+                      msg = { ...msg, rec: undefined as never };
+                    }}
+                  >
+                    <EyeOff size={15} />
+                    <span>{t("vset.recHideWords")}</span>
+                  </button>
+                </div>
+              {/if}
+
+              {@render note("rec")}
+            </div>
+          </details>
+
+          <details class="card p-4">
+            <summary class="cursor-pointer font-medium select-none">{t("vset.bwSection")}</summary>
+            <div class="mt-3 flex flex-col gap-3">
+              <p class="dim">{t("vset.bwDesc")}</p>
+              <button type="button" class="primary self-start" disabled={busy === "bw"} onclick={importBw}>
+                {busy === "bw" ? t("vset.bwImporting") : t("vset.bwPick")}
+              </button>
+              {@render note("bw")}
+              {#if imported}
+                <div class="warn">
+                  <span>{t("vset.bwWarn")}</span>
+                  <button type="button" class="danger" onclick={deleteExport}>
+                    {t("vset.bwDeleteFile", { name: imported.name })}
+                  </button>
+                </div>
+              {/if}
+            </div>
+          </details>
+
+          <details class="card p-4" bind:open={restoreOpen}>
+            <summary class="cursor-pointer font-medium select-none">{t("vset.restoreSection")}</summary>
+            <div class="mt-3 flex flex-col gap-3">
+              {#if restoreFile}
+                <p>{t("vset.restoreFileLabel")} <b>{restoreFile.name}</b></p>
+                <form class="flex flex-col gap-3" onsubmit={(e) => (e.preventDefault(), restore())}>
+                  <div class="relative flex items-center">
+                    <input
+                      class="field w-full pr-10"
+                      type={showPw.restore ? "text" : "password"}
+                      placeholder={t("vset.backupPw")}
+                      aria-label={t("vset.backupPw")}
+                      bind:value={restorePw}
+                      autocomplete="current-password"
+                    />
+                    <button
+                      type="button"
+                      class="pw-toggle"
+                      aria-label={showPw.restore ? t("vault.hidePassword") : t("vault.showPassword")}
+                      aria-pressed={showPw.restore}
+                      onclick={() => (showPw.restore = !showPw.restore)}
+                    >
+                      {#if showPw.restore}<EyeOff size={16} />{:else}<Eye size={16} />{/if}
+                    </button>
+                  </div>
+                  <div class="flex gap-2">
+                    <button type="submit" class="primary" disabled={busy === "restore" || !restorePw}>
+                      {busy === "restore" ? t("vault.restoring") : t("vault.restoreBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      class="secondary"
+                      onclick={() => {
+                        restoreFile = null;
+                        restorePw = "";
+                        showPw.restore = false;
+                      }}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                  </div>
+                </form>
+              {:else}
+                <p class="dim">{t("vset.restoreHint")}</p>
+                <button type="button" class="secondary self-start" onclick={pickRestore}>{t("vset.pickBackup")}</button>
+              {/if}
+              {@render note("restore")}
+            </div>
+          </details>
         </div>
       </section>
     </div>
@@ -419,6 +552,20 @@
     background: var(--bg-hover);
     color: var(--fg);
   }
+  .pw-toggle {
+    position: absolute;
+    right: 0.35rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.35rem;
+    border-radius: 6px;
+    color: var(--fg-dim);
+  }
+  .pw-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
   .primary,
   .secondary,
   .danger {
@@ -445,12 +592,18 @@
   .secondary:hover {
     background: var(--bg-hover);
   }
+  .secondary:disabled {
+    opacity: 0.45;
+  }
   .danger {
-    margin-top: 0.4rem;
-    background: var(--danger);
-    color: white;
+    background: var(--danger-solid);
+    color: var(--danger-fg);
   }
   .warn {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: flex-start;
     border-radius: 8px;
     padding: 0.6rem 0.75rem;
     background: var(--danger-soft);
@@ -491,6 +644,7 @@
     display: inline-block;
     width: 1.6rem;
     color: var(--fg-dim);
+    user-select: none;
   }
   @media (max-width: 420px) {
     .words {
