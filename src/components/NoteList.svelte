@@ -21,7 +21,7 @@
   let {
     notes,
     folders = [],
-    tags = [],
+    tags: _tags = [],
     view = { kind: "all" },
     activeTag = null,
     title,
@@ -35,7 +35,7 @@
     onnew,
     onback,
     onclearTag,
-    onselectTag,
+    onselectTag: _onselectTag,
     onopenDrawer,
     onopenSettings,
     vault,
@@ -281,11 +281,6 @@
     if (!n.thumb_hash || !n.thumb_key) return null;
     return thumbUrls[`${n.thumb_hash}:${n.thumb_key}`] ?? null;
   }
-
-  const showTagStrip = $derived(narrow && !vault && !trash && tags.length > 0);
-  const showActiveTagChip = $derived(
-    Boolean(activeTag) && (!showTagStrip || !tags.some((tg) => tg.tag === activeTag)),
-  );
 </script>
 
 <section
@@ -466,39 +461,9 @@
     </label>
   </div>
 
-  {#if showTagStrip}
-    <div
-      class="tag-strip flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 pb-2"
-      role="group"
-      aria-label={t("sidebar.tags")}
-    >
-      <button
-        type="button"
-        class="tag-chip"
-        class:active={activeTag === null}
-        aria-pressed={activeTag === null}
-        onclick={() => onselectTag?.(null)}
-      >
-        {t("nav.allTags")}
-      </button>
-      {#each tags as tg (tg.tag)}
-        <button
-          type="button"
-          class="tag-chip"
-          class:active={activeTag === tg.tag}
-          aria-pressed={activeTag === tg.tag}
-          onclick={() => onselectTag?.(activeTag === tg.tag ? null : tg.tag)}
-        >
-          <span>#{tg.tag}</span>
-          <span class="tag-chip-count tabular-nums">{tg.count}</span>
-        </button>
-      {/each}
-    </div>
-  {/if}
-
-  {#if showActiveTagChip || (hasSubfolders && !trash)}
+  {#if activeTag || (hasSubfolders && !trash)}
     <div class="flex flex-wrap items-center justify-between gap-2 px-3 pb-2">
-      {#if showActiveTagChip && activeTag}
+      {#if activeTag}
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
@@ -633,7 +598,10 @@
       onclick={onnew}
     >
       <Plus size={17} />
-      <span>{vault ? t("nav.newVaultNote") : t("nav.newNote")}</span>
+      <span>{t("nav.newNote")}</span>
+      {#if vault}
+        <Lock size={14} class="opacity-90" />
+      {/if}
     </button>
   {/if}
 </section>
@@ -701,42 +669,6 @@
   }
   .search-input:focus-visible {
     outline: none;
-  }
-  .tag-strip {
-    scrollbar-width: none;
-  }
-  .tag-strip::-webkit-scrollbar {
-    display: none;
-  }
-  .tag-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    flex: none;
-    min-height: 30px;
-    padding: 0.18rem 0.62rem;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--fg);
-    font-size: 0.76rem;
-    white-space: nowrap;
-  }
-  .tag-chip:hover {
-    background: var(--bg-hover);
-  }
-  .tag-chip.active {
-    border-color: var(--accent);
-    background: var(--bg-sel);
-    color: var(--sel-fg);
-    font-weight: 500;
-  }
-  .tag-chip-count {
-    font-size: 0.68rem;
-    color: var(--fg-dim);
-  }
-  .tag-chip.active .tag-chip-count {
-    color: var(--sel-fg);
   }
   .seg-pill {
     padding: 0.12rem 0.5rem;

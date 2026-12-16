@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, tick } from "svelte";
   import {
     CheckSquare,
     ChevronDown,
@@ -10,6 +11,7 @@
     Laptop,
     Lock,
     LockOpen,
+    MoreHorizontal,
     Pencil,
     Plus,
     Settings,
@@ -68,6 +70,68 @@
   let draggingId = $state<string | null>(null);
   let dropTarget = $state<string | null>(null);
   let movingFolder = $state<Folder | null>(null);
+
+  let menuEl: HTMLElement | undefined = $state();
+  let menuFolder = $state<Folder | null>(null);
+  let menuOpen = $state(false);
+  let menuPos = $state({ top: 8, left: 8 });
+  let wasMenuOpenForPointerDown = false;
+  let pressTimer: ReturnType<typeof setTimeout> | null = null;
+  let pressStart: { id: number; x: number; y: number } | null = null;
+  let suppressClickForId: string | null = null;
+
+  const iconSize = $derived(drawer ? 18 : 16);
+  const folderIconSize = $derived(drawer ? 17 : 15);
+  const chevronSize = $derived(drawer ? 15 : 13);
+
+  function clearLongPress() {
+    if (pressTimer !== null) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+    pressStart = null;
+  }
+
+  function clampMenuPos(rawX: number, rawY: number, menuW = 224, menuH = 220) {
+    const vv = window.visualViewport;
+    const vvLeft = vv?.offsetLeft ?? 0;
+    const vvTop = vv?.offsetTop ?? 0;
+    const vvW = vv?.width ?? window.innerWidth;
+    const vvH = vv?.height ?? window.innerHeight;
+    const maxLeft = Math.max(vvLeft + 8, vvLeft + vvW - Math.max(232, menuW + 8));
+    const maxTop = Math.max(vvTop + 8, vvTop + vvH - menuH - 8);
+    return {
+      left: Math.round(Math.max(vvLeft + 8, Math.min(rawX, maxLeft))),
+      top: Math.round(Math.max(vvTop + 8, Math.min(rawY, maxTop))),
+    };
+  }
+
+  function closeFolderMenu() {
+    if (menuEl?.matches(":popover-open")) {
+      menuEl.hidePopover();
+    }
+  }
+
+  async function openFolderMenu(f: Folder, rawX: number, rawY: number) {
+    if (!menuEl) return;
+    if (menuEl.matches(":popover-open")) {
+      menuEl.hidePopover();
+    }
+    menuFolder = f;
+    menuPos = clampMenuPos(rawX, rawY);
+    menuEl.showPopover();
+    await tick();
+    if (menuEl.matches(":popover-open")) {
+      const rect = menuEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        menuPos = clampMenuPos(rawX, rawY, rect.width, rect.height);
+      }
+    }
+  }
+
+  onDestroy(() => {
+    clearLongPress();
+  });
 
   const active = (v: View) =>
     v.kind === view.kind && (v.kind !== "folder" || (view.kind === "folder" && view.id === v.id));
@@ -226,7 +290,13 @@
         class:active={active({ kind: "folder", id: f.id })}
         class:drop-over={dropTarget === f.id}
         style="padding-left: {0.45 + depth * 0.85}rem"
-        draggable="true"
+        draggable={!drawer}
+        oncontextmenu={(e) => {
+          e.preventDefault();
+          clearLongPress();
+          if (menuOpen && menuFolder?.id === f.id) return;
+          void openFolderMenu(f, e.clientX, e.clientY);
+        }}
         ondragstart={(e) => {
           draggingId = f.id;
           e.dataTransfer?.setData("text/plain", f.id);
@@ -261,7 +331,7 @@
             title={isOpen ? t("sidebar.collapseFolder") : t("sidebar.expandFolder")}
             onclick={(e) => toggleCollapse(f.id, e)}
           >
-            {#if isOpen}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
+            {#if isOpen}<ChevronDown size={chevronSize} />{:else}<ChevronRight size={chevronSize} />{/if}
           </button>
         {:else}
           <span class="chevron-spacer" aria-hidden="true"></span>
@@ -270,7 +340,57 @@
           type="button"
           class="item-main"
           aria-current={active({ kind: "folder", id: f.id }) ? "page" : undefined}
-          onclick={() => {
+          onpointerdown={(e) => {
+            if (e.pointerType === "mouse" || e.button !== 0) return;
+            clearLongPress();
+            const rowEl = (e.currentTarget as HTMLElement).closest(".folder-row");
+            const startX = e.clientX;
+            const startY = e.clientY;
+            pressStart = { id: e.pointerId, x: startX, y: startY };
+            pressTimer = setTimeout(() => {
+              pressTimer = null;
+              pressStart = null;
+              suppressClickForId = f.id;
+              try {
+                navigator.vibrate?.(10);
+              } catch {
+                // ignore unsupported vibrate
+              }
+              const rect = rowEl?.getBoundingClientRect();
+              const anchorX = rect ? rect.left + 24 : startX;
+              const anchorY = rect ? rect.bottom + 4 : startY;
+              void openFolderMenu(f, anchorX, anchorY);
+            }, 450);
+          }}
+          onpointermove={(e) => {
+            if (!pressStart || e.pointerId !== pressStart.id) return;
+            if (Math.hypot(e.clientX - pressStart.x, e.clientY - pressStart.y) > 8) {
+              clearLongPress();
+            }
+          }}
+          onpointerup={() => {
+            clearLongPress();
+            if (suppressClickForId === f.id) {
+              setTimeout(() => {
+                if (suppressClickForId === f.id) suppressClickForId = null;
+              }, 120);
+            }
+          }}
+          onpointercancel={() => {
+            clearLongPress();
+            if (suppressClickForId === f.id) {
+              setTimeout(() => {
+                if (suppressClickForId === f.id) suppressClickForId = null;
+              }, 120);
+            }
+          }}
+          onpointerleave={() => clearLongPress()}
+          onclick={(e) => {
+            if (suppressClickForId === f.id) {
+              suppressClickForId = null;
+              e.preventDefault();
+              return;
+            }
             onselect({ kind: "folder", id: f.id });
             if (drawer) oncloseDrawer?.();
           }}
@@ -279,49 +399,33 @@
             editName = f.name;
           }}
         >
-          <FolderIcon size={15} class="shrink-0" style="color: var(--accent-strong)" />
+          <FolderIcon size={folderIconSize} class="shrink-0" style="color: var(--accent-strong)" />
           <span class="truncate">{f.name}</span>
         </button>
-        <div class="actions">
-          <button
-            type="button"
-            class="icon"
-            aria-label={t("sidebar.newSubfolder")}
-            title={t("sidebar.newSubfolder")}
-            onclick={(e) => startAdding(f.id, e)}><Plus size={13} /></button
-          >
-          <button
-            type="button"
-            class="icon"
-            aria-label={t("sidebar.moveFolder")}
-            title={t("sidebar.moveFolder")}
-            onclick={(e) => {
-              e.stopPropagation();
-              movingFolder = f;
-            }}><FolderInput size={12} /></button
-          >
-          <button
-            type="button"
-            class="icon"
-            aria-label={t("sidebar.rename")}
-            title={t("sidebar.rename")}
-            onclick={(e) => {
-              e.stopPropagation();
-              editing = f.id;
-              editName = f.name;
-            }}><Pencil size={12} /></button
-          >
-          <button
-            type="button"
-            class="icon"
-            aria-label={t("sidebar.deleteFolder")}
-            title={t("sidebar.deleteFolder")}
-            onclick={(e) => {
-              e.stopPropagation();
-              remove(f);
-            }}><X size={13} /></button
-          >
-        </div>
+        <button
+          type="button"
+          class="more-btn"
+          aria-label={t("nav.moreActions")}
+          title={t("nav.moreActions")}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen && menuFolder?.id === f.id}
+          aria-controls="folder-actions-menu"
+          onpointerdown={() => {
+            wasMenuOpenForPointerDown = menuOpen && menuFolder?.id === f.id;
+          }}
+          onclick={(e) => {
+            e.stopPropagation();
+            if (wasMenuOpenForPointerDown) {
+              wasMenuOpenForPointerDown = false;
+              closeFolderMenu();
+              return;
+            }
+            const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            void openFolderMenu(f, rect.right - 224, rect.bottom + 4);
+          }}
+        >
+          <MoreHorizontal size={15} />
+        </button>
       </div>
     {/if}
 
@@ -336,7 +440,8 @@
 
 <nav
   aria-label={drawer ? t("nav.folders") : t("app.name")}
-  class="safe-top flex h-full flex-col overflow-y-auto border-r text-sm select-none {narrow || drawer ? 'w-full' : 'w-60 shrink-0'}"
+  class="safe-top flex h-full flex-col overflow-y-auto border-r select-none {narrow || drawer ? 'w-full' : 'w-60 shrink-0'}"
+  class:drawer
   style="background: var(--bg-side); border-color: var(--border)"
 >
   <header
@@ -344,7 +449,7 @@
     style="border-color: var(--border)"
   >
     <span class="truncate text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">
-      {drawer ? t("nav.folders") : t("app.name")}
+      {t("app.name")}
     </span>
     {#if drawer}
       <button
@@ -354,7 +459,7 @@
         title={t("common.close")}
         onclick={() => oncloseDrawer?.()}
       >
-        <X size={17} />
+        <X size={18} />
       </button>
     {/if}
   </header>
@@ -370,7 +475,7 @@
       if (drawer) oncloseDrawer?.();
     }}
   >
-    <FileText size={16} />
+    <FileText size={iconSize} />
     <span class="flex-1 truncate">{t("sidebar.allNotes")}</span>
   </button>
 
@@ -382,7 +487,7 @@
       aria-current={active({ kind: "tasks" }) ? "page" : undefined}
       onclick={() => onselect({ kind: "tasks" })}
     >
-      <CheckSquare size={16} />
+      <CheckSquare size={iconSize} />
       <span class="flex-1 truncate">{t("sidebar.tasks")}</span>
       {#if openTasksCount > 0}
         <span class="badge tabular-nums">{openTasksCount}</span>
@@ -396,7 +501,7 @@
       aria-current={active({ kind: "vault" }) ? "page" : undefined}
       onclick={() => onselect({ kind: "vault" })}
     >
-      {#if vaultOpen}<LockOpen size={16} />{:else}<Lock size={16} />{/if}
+      {#if vaultOpen}<LockOpen size={iconSize} />{:else}<Lock size={iconSize} />{/if}
       <span class="flex-1 truncate">{t("sidebar.vault")}</span>
     </button>
   {/if}
@@ -438,7 +543,7 @@
     {@render folderInput(0)}
   {/if}
 
-  {#if !drawer && tags.length > 0}
+  {#if tags.length > 0}
     <div class="mt-4 px-4 pb-1.5">
       <span class="text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">{t("sidebar.tags")}</span>
     </div>
@@ -449,7 +554,10 @@
           class="tag-pill"
           class:active={activeTag === tg.tag}
           aria-pressed={activeTag === tg.tag}
-          onclick={() => onselectTag(activeTag === tg.tag ? null : tg.tag)}
+          onclick={() => {
+            onselectTag(activeTag === tg.tag ? null : tg.tag);
+            if (drawer) oncloseDrawer?.();
+          }}
         >
           <span>#{tg.tag}</span>
           <span class="tag-count tabular-nums">{tg.count}</span>
@@ -471,7 +579,7 @@
         if (drawer) oncloseDrawer?.();
       }}
     >
-      <Trash2 size={16} />
+      <Trash2 size={iconSize} />
       <span class="flex-1 truncate">{t("sidebar.trash")}</span>
     </button>
     {#if !drawer}
@@ -482,7 +590,7 @@
         aria-current={active({ kind: "devices" }) ? "page" : undefined}
         onclick={() => onselect({ kind: "devices" })}
       >
-        <Laptop size={16} />
+        <Laptop size={iconSize} />
         <span class="flex-1 truncate">{t("sidebar.devices")}</span>
         {#if pairedDevicesCount > 0}
           <span class="badge inline-flex items-center gap-1 tabular-nums">
@@ -494,7 +602,7 @@
         {/if}
       </button>
       <button type="button" class="item w-[calc(100%-1rem)]" onclick={onopenSettings}>
-        <Settings size={16} />
+        <Settings size={iconSize} />
         <span class="flex-1 truncate">{t("sidebar.settings")}</span>
         {#if hasUpdate}
           <span
@@ -507,6 +615,81 @@
     {/if}
   </div>
 </nav>
+
+<div
+  bind:this={menuEl}
+  id="folder-actions-menu"
+  popover="auto"
+  role="menu"
+  aria-label={t("sidebar.folderActions")}
+  class="np-popover folder-ctx-menu"
+  style="top: {menuPos.top}px; left: {menuPos.left}px"
+  ontoggle={(e) => {
+    menuOpen = (e as ToggleEvent).newState === "open";
+    if (!menuOpen && !menuEl?.matches(":popover-open")) {
+      menuFolder = null;
+      suppressClickForId = null;
+    }
+  }}
+>
+  {#if menuFolder}
+    {@const f = menuFolder}
+    <div class="ctx-header truncate text-xs font-semibold" style="color: var(--fg-dim); border-color: var(--border)">
+      {f.name}
+    </div>
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      onclick={() => {
+        closeFolderMenu();
+        startAdding(f.id);
+      }}
+    >
+      <Plus size={15} />
+      <span>{t("sidebar.newSubfolder")}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      onclick={() => {
+        closeFolderMenu();
+        movingFolder = f;
+      }}
+    >
+      <FolderInput size={15} />
+      <span>{t("sidebar.moveFolder")}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      onclick={() => {
+        closeFolderMenu();
+        editing = f.id;
+        editName = f.name;
+      }}
+    >
+      <Pencil size={15} />
+      <span>{t("sidebar.rename")}</span>
+    </button>
+    <div class="ctx-sep" role="separator"></div>
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      style="color: var(--danger)"
+      onclick={() => {
+        closeFolderMenu();
+        void remove(f);
+      }}
+    >
+      <Trash2 size={15} />
+      <span>{t("sidebar.deleteFolder")}</span>
+    </button>
+  {/if}
+</div>
 
 <ModalDialog
   open={Boolean(movingFolder)}
@@ -574,7 +757,8 @@
     padding: 0.38rem 0.6rem;
     border-radius: 7px;
     text-align: left;
-    min-height: 2.05rem;
+    font-size: 0.90625rem;
+    min-height: 36px;
   }
   .item:hover {
     background: var(--bg-hover);
@@ -590,8 +774,10 @@
     padding-bottom: 0.15rem;
     padding-right: 0.35rem;
     border-radius: 7px;
-    min-height: 2.05rem;
+    font-size: 0.90625rem;
+    min-height: 36px;
     gap: 0.25rem;
+    -webkit-touch-callout: none;
   }
   .folder-row:hover {
     background: var(--bg-hover);
@@ -609,6 +795,24 @@
     min-width: 0;
     padding: 0.22rem 0.15rem;
     text-align: left;
+    -webkit-touch-callout: none;
+  }
+  nav.drawer .item,
+  nav.drawer .folder-row {
+    font-size: 0.96875rem;
+    min-height: 44px;
+  }
+  nav.drawer .chevron {
+    width: 24px;
+    height: 32px;
+  }
+  nav.drawer .chevron-spacer {
+    width: 24px;
+  }
+  nav.drawer .tag-pill {
+    min-height: 36px;
+    padding: 0.3rem 0.7rem;
+    font-size: 0.875rem;
   }
   .badge {
     font-size: 0.7rem;
@@ -655,37 +859,73 @@
     background: var(--bg-hover);
     color: var(--fg);
   }
-  .actions {
-    display: flex;
+  .more-btn {
+    display: inline-flex;
     align-items: center;
-    gap: 2px;
+    justify-content: center;
     flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    color: var(--fg-dim);
     opacity: 0;
-    width: 0;
-    overflow: hidden;
-    pointer-events: none;
+    transition: opacity 0.1s;
   }
-  .group:hover .actions,
-  .group:focus-within .actions {
+  .folder-row:hover .more-btn,
+  .folder-row:focus-within .more-btn,
+  .more-btn[aria-expanded="true"] {
     opacity: 1;
-    width: auto;
-    overflow: visible;
-    pointer-events: auto;
-    margin-left: 0.2rem;
+  }
+  .more-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
   @media (hover: none) {
-    .actions {
-      opacity: 1;
-      width: auto;
-      overflow: visible;
-      pointer-events: auto;
-      margin-left: 0.2rem;
+    .more-btn {
+      display: none;
     }
     .icon,
     .chevron {
       min-width: 28px;
       min-height: 28px;
     }
+  }
+  .np-popover.folder-ctx-menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    width: 224px;
+    padding: 0.35rem;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  }
+  .ctx-header {
+    padding: 0.4rem 0.6rem 0.45rem;
+    margin-bottom: 0.2rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .ctx-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    min-height: 36px;
+    padding: 0.42rem 0.6rem;
+    border-radius: 7px;
+    font-size: 0.875rem;
+    text-align: left;
+    color: var(--fg);
+  }
+  .ctx-item:hover {
+    background: var(--bg-hover);
+  }
+  .ctx-sep {
+    height: 1px;
+    margin: 0.25rem 0.35rem;
+    background: var(--border);
   }
   .drop-over {
     outline: 1.5px dashed var(--accent);

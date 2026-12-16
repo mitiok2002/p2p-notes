@@ -45,6 +45,7 @@ const ru = {
   "sidebar.moveToRoot": "В корень (верхний уровень)",
   "sidebar.expandFolder": "Развернуть папку",
   "sidebar.collapseFolder": "Свернуть папку",
+  "sidebar.folderActions": "Действия с папкой",
 
   // Navigation
   "nav.notes": "Заметки",
@@ -189,7 +190,9 @@ const ru = {
 
   // SettingsModal
   "settings.title": "Настройки",
+  "settings.appearanceSection": "Оформление и язык",
   "settings.language": "Язык",
+  "settings.languageDesc": "Интерфейс приложения",
   "settings.langSystem": "Системный",
   "settings.langRu": "Русский",
   "settings.langEn": "English",
@@ -198,9 +201,11 @@ const ru = {
   "settings.themeLight": "Светлая",
   "settings.themeDark": "Тёмная",
   "settings.font": "Шрифт заметок",
-  "settings.fontSans": "Sans",
-  "settings.fontSerif": "Serif",
-  "settings.fontMono": "Mono",
+  "settings.fontDesc": "Текст при чтении и правке",
+  "settings.fontSans": "Обычный",
+  "settings.fontSerif": "Засечки",
+  "settings.fontMono": "Моно",
+  "settings.previewCap": "Предпросмотр заметки",
   "settings.previewTitle": "Заголовок заметки",
   "settings.previewBody": "Спокойный шрифт для длинных мыслей, списков дел и фрагментов кода.",
 
@@ -418,6 +423,7 @@ const en: Record<I18nKey, string> = {
   "sidebar.moveToRoot": "Top level (root)",
   "sidebar.expandFolder": "Expand folder",
   "sidebar.collapseFolder": "Collapse folder",
+  "sidebar.folderActions": "Folder actions",
 
   // Navigation
   "nav.notes": "Notes",
@@ -562,7 +568,9 @@ const en: Record<I18nKey, string> = {
 
   // SettingsModal
   "settings.title": "Settings",
+  "settings.appearanceSection": "Appearance & language",
   "settings.language": "Language",
+  "settings.languageDesc": "App interface",
   "settings.langSystem": "System",
   "settings.langRu": "Русский",
   "settings.langEn": "English",
@@ -571,9 +579,11 @@ const en: Record<I18nKey, string> = {
   "settings.themeLight": "Light",
   "settings.themeDark": "Dark",
   "settings.font": "Note Font",
+  "settings.fontDesc": "Reading and editing text",
   "settings.fontSans": "Sans",
   "settings.fontSerif": "Serif",
   "settings.fontMono": "Mono",
+  "settings.previewCap": "Note preview",
   "settings.previewTitle": "Note title",
   "settings.previewBody": "A calm typeface for long-form thoughts, checklists, and code snippets.",
 

@@ -288,9 +288,11 @@ dialog.np-dialog.np-dialog-fullscreen {
   font-weight: 700;
   line-height: 1.25;
   margin-top: 0;
+  padding-top: 0;
 }
 .note-editor p {
-  margin: 0.5em 0;
+  margin: 0;
+  padding: 0.25em 0;
 }
 .note-editor h1 {
   font-size: 1.55em;
@@ -313,12 +315,14 @@ dialog.np-dialog.np-dialog-fullscreen {
   margin: 0.25em 0;
 }
 .note-editor li {
-  margin: 0.06em 0;
+  margin: 0;
+  padding: 0.08em 0;
   line-height: 1.48;
 }
 .note-editor li > p,
 .note-editor ul[data-type="taskList"] li > div > p {
-  margin: 0.05em 0;
+  margin: 0;
+  padding: 0.05em 0;
 }
 .note-editor li ul,
 .note-editor li ol {
@@ -464,6 +468,8 @@ dialog.np-dialog.np-dialog-fullscreen {
 .note-editor ul[data-type="taskList"] li > label {
   margin-top: 0.18em;
   flex: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .note-editor ul[data-type="taskList"] li > div.task-content,
 .note-editor ul[data-type="taskList"] li > div {
@@ -547,8 +553,11 @@ dialog.np-dialog.np-dialog-fullscreen {
   outline: 2px solid var(--accent);
 }
 
+.note-editor .attachment,
 .attachment {
   margin: 0.5em 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .attachment-image {
   max-width: 100%;

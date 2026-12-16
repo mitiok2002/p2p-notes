@@ -624,6 +624,9 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
       updateA11Y(node);
 
       checkboxWrapper.contentEditable = "false";
+      const cbStyle = checkboxWrapper.style as CSSStyleDeclaration & { webkitUserSelect?: string };
+      cbStyle.userSelect = "none";
+      cbStyle.webkitUserSelect = "none";
       checkbox.type = "checkbox";
       checkbox.addEventListener("mousedown", (event) => event.preventDefault());
       checkbox.addEventListener("change", (event) => {
@@ -648,11 +651,16 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
       });
 
       let dueBtn: HTMLButtonElement | null = null;
+      let lastDueKey = "";
       const renderDueBtn = (n: PMNode) => {
         if (!dueBtn) return;
         const due = (n.attrs.due as string | null) || null;
         const checked = Boolean(n.attrs.checked);
+        const editable = editor.isEditable;
         const today = todayIso();
+        const key = `${due ?? ""}|${checked ? 1 : 0}|${editable ? 1 : 0}|${today}`;
+        if (key === lastDueKey) return;
+        lastDueKey = key;
         dueBtn.className = "task-due-btn";
         if (!due) {
           dueBtn.classList.add("empty");
@@ -665,7 +673,7 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
           dueBtn.textContent = formatDueDate(due);
           dueBtn.title = t("editor.taskDueCycle");
         }
-        dueBtn.disabled = !editor.isEditable;
+        dueBtn.disabled = !editable;
       };
 
       if (!isVault) {
@@ -702,6 +710,7 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
 
       const onPrefs = () => {
         updateA11Y(currentNode);
+        lastDueKey = "";
         renderDueBtn(currentNode);
       };
       window.addEventListener("notes-prefs-changed", onPrefs);
@@ -1291,6 +1300,16 @@ export function openNote(
           }
           return false;
         },
+        pointermove(_view, event) {
+          if (
+            touchTap &&
+            event.pointerId === touchTap.id &&
+            Math.hypot(event.clientX - touchTap.x, event.clientY - touchTap.y) > 6
+          ) {
+            touchTap = null;
+          }
+          return false;
+        },
         pointercancel() {
           touchTap = null;
           return false;
@@ -1368,10 +1387,18 @@ export function openNote(
     },
   });
 
+  const onSelectionChange = () => {
+    touchTap = null;
+    if (tapTimer !== null) {
+      clearTimeout(tapTimer);
+      tapTimer = null;
+    }
+  };
   const onVisibility = () => {
     if (document.hidden) flushNow();
   };
   editor.on("blur", flushNow);
+  document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", flushNow);
 
@@ -1387,6 +1414,7 @@ export function openNote(
     },
     destroy: () => {
       flushNow();
+      document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", flushNow);
       if (tapTimer !== null) {

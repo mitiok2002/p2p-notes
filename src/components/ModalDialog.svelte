@@ -10,6 +10,7 @@
     fullscreenOnNarrow = false,
     narrow = false,
     lightDismiss = true,
+    flush = false,
     children,
   }: {
     open?: boolean;
@@ -20,6 +21,7 @@
     fullscreenOnNarrow?: boolean;
     narrow?: boolean;
     lightDismiss?: boolean;
+    flush?: boolean;
     children: Snippet;
   } = $props();
 
@@ -57,7 +59,7 @@
 
 <dialog
   bind:this={dialogEl}
-  class="np-dialog {fullscreenOnNarrow && narrow ? 'np-dialog-fullscreen' : maxWidthClass}"
+  class="np-dialog {fullscreenOnNarrow && narrow ? 'np-dialog-fullscreen' : maxWidthClass}{flush ? ' np-dialog-flush' : ''}"
   aria-labelledby={titleId}
   aria-label={titleId ? undefined : ariaLabel}
   oncancel={(e) => {
