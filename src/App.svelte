@@ -12,12 +12,24 @@
     type TagCount,
     type VaultStatus,
     type View,
+    type VoiceResult,
   } from "./lib/api";
-  import { notifyBlobReady } from "./lib/editor";
+  import { notifyBlobReady, toast } from "./lib/editor";
   import { confirmState, settleConfirm } from "./lib/confirm.svelte";
   import { t } from "./lib/i18n";
-  import { initPrefs } from "./lib/prefs";
+  import { initPrefs, prefs } from "./lib/prefs";
   import { initUpdater, updater, dismissUpdateBanner } from "./lib/updater.svelte";
+  import {
+    cancelRecording,
+    closeVoiceModelDialog,
+    initVoice,
+    isHotkeyReleased,
+    matchesHotkey,
+    refreshVoiceModels,
+    startRecording,
+    stopRecording,
+    voiceState,
+  } from "./lib/voice.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import MobileTabBar from "./components/MobileTabBar.svelte";
   import NoteList from "./components/NoteList.svelte";
@@ -28,6 +40,8 @@
   import VaultSettings from "./components/VaultSettings.svelte";
   import SettingsModal from "./components/SettingsModal.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
+  import VoiceHud from "./components/VoiceHud.svelte";
+  import VoiceModelDialog from "./components/VoiceModelDialog.svelte";
 
   initPrefs();
 
@@ -62,6 +76,9 @@
   let tasksTick = $state(0);
   let openTasksCount = $state(0);
   let settingsOpen = $state(false);
+  let pendingVoiceResult = $state<{ id: string; result: VoiceResult } | null>(null);
+  let hotkeyHoldActive = false;
+  let hotkeyHoldDownAt = 0;
 
   // vault
   let vault = $state<VaultStatus | null>(null);
@@ -76,7 +93,9 @@
   const canGoBack = $derived(
     narrow &&
       Boolean(
-        confirmState.current ||
+        voiceState.status !== "idle" ||
+          voiceState.modelDialogOpen ||
+          confirmState.current ||
           settingsOpen ||
           drawerOpen ||
           (pane === "editor" && selected !== null) ||
@@ -90,6 +109,8 @@
   let toastText = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let manualVaultLock = false;
+  let startupRetryCount = 0;
+  let startupRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const showError = (e: unknown) => {
     error = errorText(e);
@@ -100,6 +121,20 @@
   function dismissError() {
     clearTimeout(errorTimer);
     error = null;
+  }
+
+  function refreshAllStartup() {
+    refreshNotes();
+    refreshFolders();
+    refreshTags();
+    refreshVault();
+    refreshTasksCount();
+    refreshDevicesCount();
+    refreshVoiceModels();
+    api.info().then(
+      (i) => (info = i),
+      () => {},
+    );
   }
 
   async function refreshNotes() {
@@ -119,7 +154,16 @@
           }
         }
       }
+      startupRetryCount = 0;
     } catch (e) {
+      if (errorText(e).includes("state not managed") && startupRetryCount < 5) {
+        startupRetryCount++;
+        clearTimeout(startupRetryTimer);
+        startupRetryTimer = setTimeout(() => {
+          refreshAllStartup();
+        }, 250);
+        return;
+      }
       showError(e);
     }
   }
@@ -128,7 +172,9 @@
     try {
       folders = await api.listFolders();
     } catch (e) {
-      showError(e);
+      if (!errorText(e).includes("state not managed") || startupRetryCount >= 5) {
+        showError(e);
+      }
     }
   }
 
@@ -227,11 +273,16 @@
     try {
       vault = await api.vaultStatus();
     } catch (e) {
-      showError(e);
+      if (!errorText(e).includes("state not managed") || startupRetryCount >= 5) {
+        showError(e);
+      }
     }
   }
 
   function vaultLocked() {
+    if (voiceState.status !== "idle" && voiceState.vault) {
+      void cancelRecording();
+    }
     if (manualVaultLock) {
       manualVaultLock = false;
       view = { kind: "all" };
@@ -262,6 +313,7 @@
 
   onMount(() => {
     const stopUpdater = initUpdater();
+    const stopVoice = initVoice();
     narrow = narrowQuery.matches;
     medium = mediumQuery.matches;
     const onNarrowChange = (e: MediaQueryListEvent) => {
@@ -295,7 +347,14 @@
       showError((e as CustomEvent<unknown>).detail);
     };
     window.addEventListener("notes-error", onErrorEvent);
-    api.info().then((i) => (info = i), showError);
+    api.info().then(
+      (i) => (info = i),
+      (e) => {
+        if (!errorText(e).includes("state not managed") || startupRetryCount >= 5) {
+          showError(e);
+        }
+      },
+    );
     refreshVault();
     refreshFolders();
     refreshTags();
@@ -337,6 +396,8 @@
     });
     return () => {
       stopUpdater();
+      stopVoice();
+      clearTimeout(startupRetryTimer);
       clearInterval(devicesTimer);
       narrowQuery.removeEventListener("change", onNarrowChange);
       mediumQuery.removeEventListener("change", onMediumChange);
@@ -381,6 +442,17 @@
   }
 
   function handleMobileBack() {
+    if (voiceState.status === "recording") {
+      void cancelRecording();
+      return;
+    }
+    if (voiceState.status === "transcribing") {
+      return;
+    }
+    if (voiceState.modelDialogOpen) {
+      closeVoiceModelDialog();
+      return;
+    }
     const openPopover = document.querySelector("[popover]:popover-open");
     if (openPopover instanceof HTMLElement) {
       openPopover.hidePopover();
@@ -469,6 +541,32 @@
     }
   }
 
+  async function createVoiceNote(result: VoiceResult, targetVault: boolean) {
+    try {
+      editorReturnView = null;
+      if (targetVault) {
+        if (!vault?.unlocked) return;
+        vaultTrash = false;
+        vaultSettings = false;
+        const id = await api.vaultCreateNote();
+        await api.setNoteSource(id, "voice", true);
+        pendingVoiceResult = { id, result };
+        await refreshNotes();
+        select(id);
+        return;
+      }
+      const folder = view.kind === "folder" ? view.id : "";
+      if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") view = { kind: "all" };
+      const id = await api.createNote(folder);
+      await api.setNoteSource(id, "voice", false);
+      pendingVoiceResult = { id, result };
+      await refreshNotes();
+      select(id);
+    } catch (e) {
+      showError(e);
+    }
+  }
+
   /** Leaving a note that is still empty throws it away instead of cluttering the list. */
   async function leaveNote(id: string, isVault = view.kind === "vault") {
     // let in-flight edits reach the core before judging the note empty
@@ -513,11 +611,79 @@
 
   function handleGlobalKeydown(e: KeyboardEvent) {
     onActivity();
+    if (e.key === "Escape" && voiceState.status === "recording") {
+      e.preventDefault();
+      void cancelRecording();
+      return;
+    }
     if (e.key === "Escape" && (narrow || medium) && drawerOpen && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       drawerOpen = false;
       return;
     }
+
+    const activeEl = document.activeElement as HTMLElement | null;
+    const inPasswordOrDialog =
+      (activeEl instanceof HTMLInputElement && activeEl.type === "password") ||
+      Boolean(activeEl?.closest("dialog[open]"));
+
+    if (
+      !voiceState.capturingHotkey &&
+      !inPasswordOrDialog &&
+      !settingsOpen &&
+      !confirmState.current &&
+      !gateShown &&
+      !voiceState.modelDialogOpen &&
+      !document.querySelector("dialog[open]") &&
+      matchesHotkey(e, prefs.voiceHotkey)
+    ) {
+      e.preventDefault();
+      if (e.repeat) return;
+
+      if (voiceState.status === "recording") {
+        if (prefs.voiceMode === "tap") {
+          void stopRecording();
+        }
+        return;
+      }
+      if (voiceState.status !== "idle") return;
+
+      const isEditableEditor =
+        selected !== null &&
+        selectedRow?.deleted_at == null &&
+        !vaultTrash &&
+        !vaultSettings &&
+        (!narrow || pane === "editor") &&
+        view.kind !== "devices" &&
+        view.kind !== "tasks";
+
+      if (isEditableEditor) {
+        const targetNoteId = selected!;
+        const targetVault = inVault;
+        const onDone = (res: VoiceResult) => {
+          window.dispatchEvent(new CustomEvent("notes-voice-insert", { detail: { noteId: targetNoteId, result: res } }));
+        };
+        if (prefs.voiceMode === "hold") {
+          hotkeyHoldActive = true;
+          hotkeyHoldDownAt = Date.now();
+        }
+        void startRecording("editor", targetVault, onDone, { from: "hotkey" }).then((started) => {
+          if (!started) hotkeyHoldActive = false;
+        });
+      } else if (view.kind !== "trash" && !(inVault && vaultTrash)) {
+        const targetVault = inVault;
+        const onDone = (res: VoiceResult) => createVoiceNote(res, targetVault);
+        if (prefs.voiceMode === "hold") {
+          hotkeyHoldActive = true;
+          hotkeyHoldDownAt = Date.now();
+        }
+        void startRecording("list", targetVault, onDone, { from: "hotkey" }).then((started) => {
+          if (!started) hotkeyHoldActive = false;
+        });
+      }
+      return;
+    }
+
     if (
       (e.metaKey || e.ctrlKey) &&
       !e.altKey &&
@@ -529,6 +695,23 @@
     ) {
       e.preventDefault();
       newNote();
+    }
+  }
+
+  function handleGlobalKeyup(e: KeyboardEvent) {
+    if (!hotkeyHoldActive || prefs.voiceMode !== "hold") return;
+    if (!isHotkeyReleased(e, prefs.voiceHotkey)) return;
+    hotkeyHoldActive = false;
+    const heldMs = Date.now() - hotkeyHoldDownAt;
+    if (voiceState.status !== "recording") {
+      if (heldMs < 250) void cancelRecording();
+      return;
+    }
+    if (heldMs < 250) {
+      void cancelRecording();
+      toast(t("voice.holdTooShort"));
+    } else {
+      void stopRecording();
     }
   }
 
@@ -652,6 +835,7 @@
             select(id);
           }}
           onnew={newNote}
+          onvoice={(res) => createVoiceNote(res, inVault)}
           onback={() => (drawerOpen = true)}
           onopenDrawer={() => (drawerOpen = true)}
           onopenSettings={() => (settingsOpen = true)}
@@ -661,7 +845,7 @@
       {/if}
 
       {#if !narrow || pane === "editor" || view.kind === "devices" || gateShown}
-        <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
+        <main class="relative flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
           {#if view.kind === "devices"}
             <Devices
               {info}
@@ -700,6 +884,8 @@
                 {remote}
                 vault={inVault}
                 vaultStatus={vault}
+                pendingVoice={pendingVoiceResult?.id === selected ? pendingVoiceResult.result : null}
+                onconsumePendingVoice={() => (pendingVoiceResult = null)}
                 onback={back}
                 onerror={showError}
                 onchanged={() => {
@@ -741,6 +927,12 @@
           {:else}
             <div class="flex flex-1 items-center justify-center text-sm" style="color: var(--fg-dim)">
               {t("app.emptyPrompt")}
+            </div>
+          {/if}
+
+          {#if !narrow && voiceState.target === "list" && voiceState.status !== "idle"}
+            <div class="pointer-events-auto absolute bottom-5 left-1/2 z-30 -translate-x-1/2">
+              <VoiceHud narrow={false} />
             </div>
           {/if}
         </main>
@@ -815,6 +1007,7 @@
 {/if}
 
 <ConfirmDialog />
+<VoiceModelDialog />
 
 {#if updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
@@ -860,7 +1053,7 @@
   </div>
 {/if}
 
-<svelte:window onkeydown={handleGlobalKeydown} onpointerdown={onActivity} />
+<svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} onpointerdown={onActivity} />
 
 {#if error}
   {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}

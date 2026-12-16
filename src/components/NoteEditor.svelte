@@ -19,6 +19,7 @@
     ListChecks,
     ListOrdered,
     Lock,
+    Mic,
     MoreHorizontal,
     Paperclip,
     Pin,
@@ -42,6 +43,7 @@
     type NoteRow,
     type TagCount,
     type VaultStatus,
+    type VoiceResult,
   } from "../lib/api";
   import {
     addFiles,
@@ -49,6 +51,7 @@
     editorUndo,
     getActiveLinkInfo,
     insertSecret,
+    insertVoiceResult,
     openExternalUrl,
     openNote,
     toast,
@@ -57,7 +60,10 @@
   } from "../lib/editor";
   import { confirmAction } from "../lib/confirm.svelte";
   import { t } from "../lib/i18n";
+  import { prefs } from "../lib/prefs";
+  import { createHoldTapHandlers, formatHotkeyDisplay, voiceState } from "../lib/voice.svelte";
   import ModalDialog from "./ModalDialog.svelte";
+  import VoiceHud from "./VoiceHud.svelte";
 
   let {
     id,
@@ -68,6 +74,8 @@
     remote,
     vault = false,
     vaultStatus = null,
+    pendingVoice = null,
+    onconsumePendingVoice,
     onback,
     onerror,
     onremoved,
@@ -83,6 +91,8 @@
     remote: { id: string; data: string; n: number } | null;
     vault?: boolean;
     vaultStatus?: VaultStatus | null;
+    pendingVoice?: VoiceResult | null;
+    onconsumePendingVoice?: () => void;
     onback: () => void;
     onerror: (e: unknown) => void;
     onremoved: () => void;
@@ -181,6 +191,19 @@
 
   const inTrash = $derived(row?.deleted_at != null);
   const ops = $derived(vault ? vaultOps : noteOps);
+  const editorRecording = $derived(voiceState.status === "recording" && voiceState.target === "editor");
+  const voiceBusy = $derived(voiceState.status === "transcribing");
+
+  function handleEditorVoiceResult(res: VoiceResult) {
+    if (!session || inTrash) return;
+    insertVoiceResult(session.editor, res);
+  }
+
+  const editorVoiceHandlers = createHoldTapHandlers(
+    () => "editor",
+    () => vault,
+    handleEditorVoiceResult,
+  );
 
   // Build indented folder options for <select>
   const folderOptions = $derived.by(() => {
@@ -237,7 +260,14 @@
     linkText = info.text;
   }
 
+  const onVoiceInsert = (e: Event) => {
+    const detail = (e as CustomEvent<{ noteId: string; result: VoiceResult }>).detail;
+    if (!detail || detail.noteId !== id || !session || inTrash) return;
+    insertVoiceResult(session.editor, detail.result);
+  };
+
   onMount(async () => {
+    window.addEventListener("notes-voice-insert", onVoiceInsert);
     try {
       const snap = await ops.snapshot(id);
       session = openNote(host, id, snap, onerror, {
@@ -270,14 +300,25 @@
         }
       });
       if (session.editor.isEditable !== !inTrash) session.editor.setEditable(!inTrash);
-      if (!row?.title && !inTrash) session.editor.commands.focus("end");
+      if (!row?.title && !inTrash && !pendingVoice) session.editor.commands.focus("end");
     } catch (e) {
       onerror(e);
     } finally {
       loading = false;
     }
   });
-  onDestroy(() => session?.destroy());
+  onDestroy(() => {
+    window.removeEventListener("notes-voice-insert", onVoiceInsert);
+    session?.destroy();
+  });
+
+  $effect(() => {
+    if (session && pendingVoice && !inTrash) {
+      const res = pendingVoice;
+      onconsumePendingVoice?.();
+      insertVoiceResult(session.editor, res);
+    }
+  });
 
   $effect(() => {
     if (remote && remote.id === id && remote.n !== lastRemote && session) {
@@ -661,7 +702,7 @@
   >
 {/snippet}
 
-<div class="safe-top flex h-full min-h-0 flex-col">
+<div class="safe-top relative flex h-full min-h-0 flex-col">
   <input bind:this={fileInput} type="file" multiple hidden onchange={pickFiles} />
 
   {#if narrow}
@@ -862,6 +903,20 @@
     >
       {#if !inTrash}
         {@render formattingButtons("tb shrink-0")}
+        <span class="sep shrink-0"></span>
+        <button
+          type="button"
+          class="mic-toolbar-btn shrink-0"
+          class:recording={editorRecording}
+          disabled={voiceBusy}
+          aria-label={t("voice.dictateLabel")}
+          title={t("voice.dictateTooltip", { hotkey: formatHotkeyDisplay(prefs.voiceHotkey) })}
+          {...editorVoiceHandlers}
+        >
+          <Mic size={15} />
+          <span class="hidden lg:inline">{t("voice.dictateLabel")}</span>
+          <kbd class="voice-kbd hidden xl:inline-flex">{formatHotkeyDisplay(prefs.voiceHotkey)}</kbd>
+        </button>
       {/if}
       <div class="flex-1"></div>
       {#if inTrash}
@@ -974,6 +1029,14 @@
       </div>
     </div>
   </div>
+
+  {#if narrow && !inTrash && voiceState.target === "editor" && voiceState.status !== "idle"}
+    <div class="pointer-events-none flex justify-center px-3 py-2">
+      <div class="pointer-events-auto">
+        <VoiceHud narrow={true} />
+      </div>
+    </div>
+  {/if}
 
   <!-- Footer: Folder chip + Tags + Aa Settings button -->
   {#if (!vault && row) || (row && !inTrash) || (!narrow && onopenSettings)}
@@ -1114,11 +1177,17 @@
     </footer>
   {/if}
 
+  {#if !narrow && !inTrash && voiceState.target === "editor" && voiceState.status !== "idle"}
+    <div class="desk-hud-anchor">
+      <VoiceHud variant="floating" narrow={false} />
+    </div>
+  {/if}
+
   {#if narrow && !inTrash}
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
-      class="toolbar flex shrink-0 items-center gap-0.5 border-t px-2 py-1"
-      style="border-color: var(--border); background: var(--bg-list); padding-bottom: calc(0.25rem + var(--safe-bottom))"
+      class="fmt-bar flex shrink-0 items-center border-t"
+      style="border-color: var(--border); background: var(--bg-list); padding-bottom: var(--safe-bottom)"
       role="toolbar"
       tabindex="-1"
       aria-label={t("editor.toolbar")}
@@ -1126,7 +1195,22 @@
         if ((e.target as HTMLElement).closest("button")) e.preventDefault();
       }}
     >
-      {@render formattingButtons("tb min-h-[42px] min-w-[42px] shrink-0 justify-center")}
+      <div class="fmt-scroll flex min-w-0 flex-1 items-center gap-0.5 px-1.5 py-1">
+        {@render formattingButtons("tb min-h-[42px] min-w-[42px] shrink-0 justify-center")}
+      </div>
+      <div class="fmt-mic-pinned">
+        <button
+          type="button"
+          class="mic-pill-btn"
+          class:recording={editorRecording}
+          disabled={voiceBusy}
+          aria-label={t("voice.dictateLabel")}
+          title={t("voice.dictateLabel")}
+          {...editorVoiceHandlers}
+        >
+          <Mic size={17} />
+        </button>
+      </div>
     </div>
   {/if}
 </div>
@@ -1387,5 +1471,92 @@
   .tag-opt.attached {
     background: var(--accent-soft);
     font-weight: 500;
+  }
+  .fmt-scroll {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .fmt-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .fmt-mic-pinned {
+    padding: 0 8px;
+    border-left: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    background: var(--bg-list);
+    flex-shrink: 0;
+  }
+  .mic-pill-btn {
+    width: 40px;
+    height: 38px;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 150ms, color 150ms, transform 100ms;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  .mic-pill-btn:hover:not(:disabled) {
+    filter: brightness(0.96);
+  }
+  .mic-pill-btn.recording {
+    background: var(--danger-solid);
+    color: var(--danger-fg);
+    transform: scale(0.96);
+  }
+  .mic-pill-btn:disabled {
+    opacity: 0.48;
+  }
+  .mic-toolbar-btn {
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 8px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-size: 12px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 150ms, color 150ms, transform 100ms;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  .mic-toolbar-btn.recording {
+    background: var(--danger-solid);
+    color: var(--danger-fg);
+  }
+  .mic-toolbar-btn:disabled {
+    opacity: 0.48;
+  }
+  .voice-kbd {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+  .desk-hud-anchor {
+    position: absolute;
+    left: 50%;
+    bottom: 54px;
+    transform: translateX(-50%);
+    z-index: 25;
+    pointer-events: auto;
   }
 </style>

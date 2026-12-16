@@ -22,6 +22,7 @@ export type NoteRow = {
   thumb_key: string | null;
   thumb_mime: string | null;
   pdf_match: PdfMatch | null;
+  source: string;
 };
 
 export type Folder = { id: string; name: string; parent_id: string; created_at: number };
@@ -79,6 +80,36 @@ export type AttachmentInfo = {
   name: string;
   mime: string;
 };
+
+export type VoiceModelInfo = {
+  id: string;
+  name: string;
+  description: string;
+  languages: string;
+  size_bytes: number;
+  disk_bytes: number;
+  recommended: boolean;
+  installed: boolean;
+  active: boolean;
+  downloading: boolean;
+};
+
+export type VoiceDownloadProgress = {
+  id: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  phase: "downloading" | "verifying" | "extracting" | "done" | "error";
+  error: string | null;
+};
+
+export type VoiceResult = {
+  text: string;
+  duration_ms: number;
+  model_id: string;
+  attachment: AttachmentInfo | null;
+};
+
+export type VoiceStartResult = { permission_prompted: boolean };
 
 export type VaultStatus = { exists: boolean; unlocked: boolean; autolock_secs: number };
 export type BioStatus = { available: boolean; enabled: boolean; kind: "touch_id" | "fingerprint" | "" };
@@ -238,6 +269,18 @@ export const api = {
   setScreenProtected: (on: boolean) => invoke("set_screen_protected", { on }),
   checkForUpdate: () => invoke<UpdateInfo | null>("check_for_update"),
   installUpdate: () => withExternalUi(() => invoke<InstallUpdateResult>("install_update")),
+
+  voiceModels: () => invoke<VoiceModelInfo[]>("voice_models"),
+  voiceDownloadModel: (id: string) => invoke("voice_download_model", { id }),
+  voiceCancelDownload: (id: string) => invoke("voice_cancel_download", { id }),
+  voiceDeleteModel: (id: string) => invoke("voice_delete_model", { id }),
+  voiceSelectModel: (id: string) => invoke("voice_select_model", { id }),
+  voiceStart: (vault: boolean, autoStop: boolean) =>
+    withExternalUi(() => invoke<VoiceStartResult>("voice_start", { vault, autoStop })),
+  voiceStop: (saveAudio: boolean, vault: boolean) => invoke<VoiceResult>("voice_stop", { saveAudio, vault }),
+  voiceCancel: () => invoke("voice_cancel", {}),
+  setNoteSource: (id: string, source: string, vault = false) =>
+    invoke("set_note_source", { id, source, vault }),
 };
 
 /** Note operations, for regular notes or for the vault. */
@@ -270,6 +313,43 @@ export const vaultOps: NoteOps = {
 
 export function onCoreEvent(cb: (e: CoreEvent) => void): Promise<UnlistenFn> {
   return listen<CoreEvent>("core-event", (e) => cb(e.payload));
+}
+
+export async function onVoiceLevel(cb: (level: number) => void): Promise<UnlistenFn> {
+  const onDom = (e: Event) => {
+    const detail = (e as CustomEvent<{ level?: number }>).detail;
+    cb(detail?.level ?? 0);
+  };
+  window.addEventListener("notes-voice-level", onDom);
+  try {
+    const unlistenTauri = await listen<{ level: number }>("voice-level", (e) => cb(e.payload?.level ?? 0));
+    return () => {
+      unlistenTauri();
+      window.removeEventListener("notes-voice-level", onDom);
+    };
+  } catch (err) {
+    window.removeEventListener("notes-voice-level", onDom);
+    throw err;
+  }
+}
+
+export async function onVoiceAutoStop(cb: () => void): Promise<UnlistenFn> {
+  const onDom = () => cb();
+  window.addEventListener("notes-voice-autostop", onDom);
+  try {
+    const unlistenTauri = await listen("voice-autostop", () => cb());
+    return () => {
+      unlistenTauri();
+      window.removeEventListener("notes-voice-autostop", onDom);
+    };
+  } catch (err) {
+    window.removeEventListener("notes-voice-autostop", onDom);
+    throw err;
+  }
+}
+
+export function onVoiceDownloadProgress(cb: (p: VoiceDownloadProgress) => void): Promise<UnlistenFn> {
+  return listen<VoiceDownloadProgress>("voice-download-progress", (e) => cb(e.payload));
 }
 
 export async function onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<UnlistenFn> {

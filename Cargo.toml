@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/notes-core", "crates/tauri-plugin-native", "src-tauri"]
+members = ["crates/notes-core", "crates/notes-ai", "crates/tauri-plugin-native", "src-tauri"]
 
 [workspace.package]
 edition = "2021"

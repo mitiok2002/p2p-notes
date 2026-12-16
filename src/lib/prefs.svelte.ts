@@ -1,17 +1,30 @@
 export type ThemePref = "system" | "light" | "dark";
 export type FontPref = "sans" | "serif" | "mono";
 export type LangPref = "system" | "ru" | "en";
+export type VoiceModePref = "hold" | "tap";
 
 export type PrefsState = {
   theme: ThemePref;
   font: FontPref;
   lang: LangPref;
+  voiceMode: VoiceModePref;
+  voiceHotkey: string;
+  voiceAutoStop: boolean;
+  voiceSaveAudio: boolean;
 };
 
 const STORAGE_KEY = "notes-p2p-prefs";
 
 function loadStored(): PrefsState {
-  const defaults: PrefsState = { theme: "system", font: "sans", lang: "system" };
+  const defaults: PrefsState = {
+    theme: "system",
+    font: "sans",
+    lang: "system",
+    voiceMode: "hold",
+    voiceHotkey: "Alt+Space",
+    voiceAutoStop: true,
+    voiceSaveAudio: false,
+  };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaults;
@@ -20,6 +33,10 @@ function loadStored(): PrefsState {
       theme: parsed.theme === "light" || parsed.theme === "dark" || parsed.theme === "system" ? parsed.theme : "system",
       font: parsed.font === "sans" || parsed.font === "serif" || parsed.font === "mono" ? parsed.font : "sans",
       lang: parsed.lang === "ru" || parsed.lang === "en" || parsed.lang === "system" ? parsed.lang : "system",
+      voiceMode: parsed.voiceMode === "hold" || parsed.voiceMode === "tap" ? parsed.voiceMode : "hold",
+      voiceHotkey: typeof parsed.voiceHotkey === "string" && parsed.voiceHotkey.trim() ? parsed.voiceHotkey : "Alt+Space",
+      voiceAutoStop: typeof parsed.voiceAutoStop === "boolean" ? parsed.voiceAutoStop : true,
+      voiceSaveAudio: typeof parsed.voiceSaveAudio === "boolean" ? parsed.voiceSaveAudio : false,
     };
   } catch {
     return defaults;
@@ -28,7 +45,18 @@ function loadStored(): PrefsState {
 
 function saveStored(p: PrefsState) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ theme: p.theme, font: p.font, lang: p.lang }));
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        theme: p.theme,
+        font: p.font,
+        lang: p.lang,
+        voiceMode: p.voiceMode,
+        voiceHotkey: p.voiceHotkey,
+        voiceAutoStop: p.voiceAutoStop,
+        voiceSaveAudio: p.voiceSaveAudio,
+      }),
+    );
   } catch {
     // ignore storage quota / private mode errors
   }
@@ -77,6 +105,26 @@ export function setLang(lang: LangPref) {
   prefs.lang = lang;
   saveStored(prefs);
   applyPrefs();
+}
+
+export function setVoiceMode(mode: VoiceModePref) {
+  prefs.voiceMode = mode;
+  saveStored(prefs);
+}
+
+export function setVoiceHotkey(hotkey: string) {
+  prefs.voiceHotkey = hotkey.trim() || "Alt+Space";
+  saveStored(prefs);
+}
+
+export function setVoiceAutoStop(on: boolean) {
+  prefs.voiceAutoStop = on;
+  saveStored(prefs);
+}
+
+export function setVoiceSaveAudio(on: boolean) {
+  prefs.voiceSaveAudio = on;
+  saveStored(prefs);
 }
 
 let initialized = false;

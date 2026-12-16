@@ -31,5 +31,6 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
     implementation(project(":tauri-android"))
 }

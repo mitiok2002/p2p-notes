@@ -3,7 +3,18 @@
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { LoroDoc, LoroList, LoroMap, LoroText } from "loro-crdt";
-import type { Folder, NoteChecklist, NoteCheckItem, NoteRow, QuickTask, TagCount } from "../lib/api";
+import type {
+  Folder,
+  NoteChecklist,
+  NoteCheckItem,
+  NoteRow,
+  QuickTask,
+  TagCount,
+  VoiceDownloadProgress,
+  VoiceModelInfo,
+  VoiceResult,
+  VoiceStartResult,
+} from "../lib/api";
 import { todayIso } from "../lib/i18n";
 
 const changed = () => setTimeout(() => emit("core-event", { type: "notes_changed" }), 0);
@@ -185,6 +196,7 @@ function findTaskMap(doc: LoroDoc, targetIdx: number): { list: LoroList; idxInLi
       thumb_key: null,
       thumb_mime: null,
       pdf_match: null,
+      source: "",
     },
   });
 }
@@ -232,8 +244,122 @@ function findTaskMap(doc: LoroDoc, targetIdx: number): { list: LoroList; idxInLi
       thumb_key: null,
       thumb_mime: null,
       pdf_match: null,
+      source: "",
     },
   });
+}
+
+// Seed a sample voice note too
+{
+  const id = crypto.randomUUID();
+  const doc = new LoroDoc();
+  const ch = initDocRoot(doc);
+  mkTextPara(ch, "heading", "Заметка со встречи", { level: 1 });
+  mkTextPara(ch, "paragraph", "Проверить 16 КБ страницы памяти для ONNX Runtime и локальный VAD.");
+  doc.commit();
+  notes.set(id, {
+    doc,
+    row: {
+      id,
+      folder_id: "",
+      title: "Заметка со встречи",
+      snippet: "Проверить 16 КБ страницы памяти для ONNX Runtime и локальный VAD.",
+      created_at: Date.now() - 86_400e3,
+      updated_at: Date.now() - 86_400e3,
+      pinned: false,
+      deleted_at: null,
+      has_attachments: false,
+      has_pdf: false,
+      tags: [],
+      thumb_hash: null,
+      thumb_key: null,
+      thumb_mime: null,
+      pdf_match: null,
+      source: "voice",
+    },
+  });
+}
+
+// Voice STT mock state
+const voiceModels: VoiceModelInfo[] = [
+  {
+    id: "gigaam-v3",
+    name: "GigaAM v3 e2e (INT8)",
+    description: "Компактная русскоязычная модель с латиницей, цифрами и пунктуацией.",
+    languages: "RU",
+    size_bytes: 224 * 1024 * 1024,
+    disk_bytes: 224 * 1024 * 1024,
+    recommended: true,
+    installed: false,
+    active: false,
+    downloading: false,
+  },
+  {
+    id: "parakeet-v3",
+    name: "Parakeet TDT 0.6B v3 (INT8)",
+    description: "Мультиязычная модель NVIDIA (русский, английский и европейские языки).",
+    languages: "RU + 24",
+    size_bytes: 480 * 1024 * 1024,
+    disk_bytes: 670 * 1024 * 1024,
+    recommended: false,
+    installed: false,
+    active: false,
+    downloading: false,
+  },
+];
+const voiceDownloadTimers = new Map<string, ReturnType<typeof setInterval>>();
+let voiceRecording = false;
+let voiceRecordStart = 0;
+let voiceLevelTimer: ReturnType<typeof setInterval> | null = null;
+let voiceAutoStopTimer: ReturnType<typeof setTimeout> | null = null;
+let mockSampleIdx = 0;
+const MOCK_TRANSCRIPTS = [
+  "Купить молоко, хлеб и кофе, а ещё заскочить вечером в магазин и забрать заказ.",
+  "Идея для оффлайн поиска: индексировать голосовые заметки сразу после вставки в редактор.",
+  "Надо не забыть взять переходник для розетки и распечатать бронь отеля.",
+];
+
+function buildMockWav(durationSecs = 1.2): Uint8Array {
+  const sampleRate = 16000;
+  const numSamples = Math.floor(sampleRate * durationSecs);
+  const dataBytes = numSamples * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+  for (let i = 0; i < numSamples; i++) {
+    const tSec = i / sampleRate;
+    const env = Math.min(1, tSec * 12) * Math.min(1, (durationSecs - tSec) * 8);
+    const freq = tSec < durationSecs * 0.5 ? 440 : 523.25;
+    const sample = Math.sin(2 * Math.PI * freq * tSec) * 0.18 * env;
+    view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+  }
+  return new Uint8Array(buf);
+}
+
+function stopMockVoiceTimers() {
+  if (voiceLevelTimer) {
+    clearInterval(voiceLevelTimer);
+    voiceLevelTimer = null;
+  }
+  if (voiceAutoStopTimer) {
+    clearTimeout(voiceAutoStopTimer);
+    voiceAutoStopTimer = null;
+  }
 }
 
 function collectFolderScope(rootId: string, includeSubfolders: boolean): Set<string> {
@@ -252,7 +378,7 @@ function collectFolderScope(rootId: string, includeSubfolders: boolean): Set<str
   return scope;
 }
 
-mockIPC((cmd, args: any) => {
+mockIPC(async (cmd, args: any) => {
   switch (cmd) {
     case "app_info":
       return {
@@ -317,6 +443,7 @@ mockIPC((cmd, args: any) => {
           thumb_key: null,
           thumb_mime: null,
           pdf_match: null,
+          source: "",
         },
       });
       return id;
@@ -637,6 +764,7 @@ mockIPC((cmd, args: any) => {
           thumb_key: null,
           thumb_mime: null,
           pdf_match: null,
+          source: "",
         },
       });
       changed();
@@ -743,6 +871,7 @@ mockIPC((cmd, args: any) => {
           thumb_key: null,
           thumb_mime: null,
           pdf_match: null,
+          source: "",
         },
       });
       return id;
@@ -753,11 +882,15 @@ mockIPC((cmd, args: any) => {
     case "vault_push_update": {
       const n = vnotes.get(lastVault)!;
       n.doc.import(args instanceof Uint8Array ? args : new Uint8Array(args));
+      const json = n.doc.getMap("doc").toJSON();
       const out: string[] = [];
-      lines(n.doc.getMap("doc").toJSON(), out);
+      lines(json, out);
       const ls = out.map((x) => x.trim()).filter(Boolean);
       n.row.title = ls[0] ?? "";
       n.row.snippet = ls.slice(1).join(" ").slice(0, 120);
+      const str = JSON.stringify(json);
+      n.row.has_attachments = str.includes('"attachment"');
+      n.row.has_pdf = n.row.has_attachments && (str.includes(".pdf") || str.includes("application/pdf"));
       n.row.updated_at = Date.now();
       vaultEvent("vault_changed");
       return null;
@@ -790,6 +923,165 @@ mockIPC((cmd, args: any) => {
       return null;
     case "install_update":
       return { started: false, needsInstallPermission: false, message: "Mock mode" };
+
+    case "voice_models":
+      return voiceModels.map((m) => ({ ...m }));
+
+    case "voice_download_model": {
+      const m = voiceModels.find((x) => x.id === args.id);
+      if (!m || m.downloading) return null;
+      m.downloading = true;
+      let pct = 0;
+      const timer = setInterval(() => {
+        pct += 16;
+        if (pct < 100) {
+          emit("voice-download-progress", {
+            id: m.id,
+            downloaded_bytes: Math.round((m.size_bytes * pct) / 100),
+            total_bytes: m.size_bytes,
+            phase: "downloading",
+            error: null,
+          } satisfies VoiceDownloadProgress);
+          return;
+        }
+        clearInterval(timer);
+        voiceDownloadTimers.delete(m.id);
+        emit("voice-download-progress", {
+          id: m.id,
+          downloaded_bytes: m.size_bytes,
+          total_bytes: m.size_bytes,
+          phase: "verifying",
+          error: null,
+        } satisfies VoiceDownloadProgress);
+        setTimeout(() => {
+          emit("voice-download-progress", {
+            id: m.id,
+            downloaded_bytes: m.size_bytes,
+            total_bytes: m.size_bytes,
+            phase: "extracting",
+            error: null,
+          } satisfies VoiceDownloadProgress);
+          setTimeout(() => {
+            m.downloading = false;
+            m.installed = true;
+            if (!voiceModels.some((x) => x.active)) {
+              m.active = true;
+            }
+            emit("voice-download-progress", {
+              id: m.id,
+              downloaded_bytes: m.size_bytes,
+              total_bytes: m.size_bytes,
+              phase: "done",
+              error: null,
+            } satisfies VoiceDownloadProgress);
+          }, 220);
+        }, 220);
+      }, 150);
+      voiceDownloadTimers.set(m.id, timer);
+      return null;
+    }
+
+    case "voice_cancel_download": {
+      const timer = voiceDownloadTimers.get(args.id);
+      if (timer) {
+        clearInterval(timer);
+        voiceDownloadTimers.delete(args.id);
+      }
+      const m = voiceModels.find((x) => x.id === args.id);
+      if (m) m.downloading = false;
+      return null;
+    }
+
+    case "voice_delete_model": {
+      const m = voiceModels.find((x) => x.id === args.id);
+      if (m) {
+        const wasActive = m.active;
+        m.installed = false;
+        m.active = false;
+        if (wasActive) {
+          const fallback = voiceModels.find((x) => x.installed);
+          if (fallback) fallback.active = true;
+        }
+      }
+      return null;
+    }
+
+    case "voice_select_model": {
+      const m = voiceModels.find((x) => x.id === args.id && x.installed);
+      if (!m) throw "Model not installed";
+      for (const item of voiceModels) item.active = item.id === m.id;
+      return null;
+    }
+
+    case "voice_start": {
+      const active = voiceModels.find((x) => x.installed && x.active) ?? voiceModels.find((x) => x.installed);
+      if (!active) {
+        throw "NO_LOCAL_MODEL: No local STT model installed";
+      }
+      if (!active.active) active.active = true;
+      voiceRecording = true;
+      voiceRecordStart = Date.now();
+      stopMockVoiceTimers();
+      voiceLevelTimer = setInterval(() => {
+        if (!voiceRecording) return;
+        const level = 0.2 + Math.random() * 0.78;
+        emit("voice-level", { level });
+      }, 95);
+      if (args.autoStop) {
+        voiceAutoStopTimer = setTimeout(() => {
+          if (voiceRecording) emit("voice-autostop", {});
+        }, 18_000);
+      }
+      return { permission_prompted: false } satisfies VoiceStartResult;
+    }
+
+    case "voice_stop": {
+      voiceRecording = false;
+      stopMockVoiceTimers();
+      const duration_ms = Math.max(400, Date.now() - voiceRecordStart);
+      const active = voiceModels.find((x) => x.installed && x.active) ?? voiceModels[0];
+      await new Promise((r) => setTimeout(r, 450));
+      const text = MOCK_TRANSCRIPTS[mockSampleIdx++ % MOCK_TRANSCRIPTS.length];
+      let attachment: VoiceResult["attachment"] = null;
+      if (args.saveAudio) {
+        const wav = buildMockWav(Math.min(4, Math.max(1.2, duration_ms / 1000)));
+        const hash = crypto.randomUUID();
+        blobs.set(hash, wav);
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, "0");
+        const mm = String(now.getMinutes()).padStart(2, "0");
+        attachment = {
+          hash,
+          key: "mock-audio-key",
+          size: wav.length,
+          name: `voice_${hh}-${mm}.wav`,
+          mime: "audio/wav",
+        };
+      }
+      return {
+        text,
+        duration_ms,
+        model_id: active.id,
+        attachment,
+      } satisfies VoiceResult;
+    }
+
+    case "voice_cancel":
+      voiceRecording = false;
+      stopMockVoiceTimers();
+      return null;
+
+    case "set_note_source": {
+      const store = args.vault ? vnotes : notes;
+      const n = store.get(args.id);
+      if (n) {
+        n.row.source = String(args.source ?? "");
+        if (args.vault) vaultEvent("vault_changed");
+        else changed();
+      }
+      return null;
+    }
+
     default:
       return null;
   }

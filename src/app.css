@@ -549,7 +549,8 @@ dialog.np-dialog.np-dialog-fullscreen {
   pointer-events: none;
 }
 .note-editor .ProseMirror-selectednode .attachment-card,
-.note-editor .ProseMirror-selectednode .attachment-image {
+.note-editor .ProseMirror-selectednode .attachment-image,
+.note-editor .ProseMirror-selectednode .audio-card {
   outline: 2px solid var(--accent);
 }
 
@@ -647,6 +648,98 @@ dialog.np-dialog.np-dialog-fullscreen {
 }
 .attachment-pdf-text.dim {
   color: var(--fg-dim);
+}
+
+/* inline audio attachment player */
+.audio-card {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.62rem 0.78rem;
+  max-width: 460px;
+  background: var(--bg-list);
+  font-family: var(--font-sans);
+}
+.audio-play-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 150ms, transform 100ms;
+}
+.audio-play-btn:hover {
+  background: var(--accent-strong);
+}
+.audio-play-btn:active {
+  transform: scale(0.96);
+}
+.audio-mid {
+  flex: 1;
+  min-width: 0;
+}
+.audio-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 5px;
+  color: var(--fg);
+}
+.audio-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audio-time {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.audio-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--border);
+  overflow: hidden;
+  cursor: pointer;
+  position: relative;
+  touch-action: none;
+}
+.audio-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 9999px;
+  transition: width 120ms linear;
+}
+.audio-foot {
+  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.audio-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.audio-export-btn {
+  padding: 0.12em 0.5em;
+  font-size: 10.5px;
 }
 
 /* secret fields (vault notes) */

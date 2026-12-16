@@ -5,6 +5,7 @@
     FileText,
     Lock,
     Menu,
+    Mic,
     MoreHorizontal,
     Paperclip,
     Pin,
@@ -15,8 +16,11 @@
     Trash2,
     X,
   } from "@lucide/svelte";
-  import { api, type Folder, type NoteRow, type TagCount, type View } from "../lib/api";
+  import { api, type Folder, type NoteRow, type TagCount, type View, type VoiceResult } from "../lib/api";
   import { formatDate, formatMonthYear, t } from "../lib/i18n";
+  import { prefs } from "../lib/prefs";
+  import { createHoldTapHandlers, formatHotkeyDisplay, voiceState } from "../lib/voice.svelte";
+  import VoiceHud from "./VoiceHud.svelte";
 
   let {
     notes,
@@ -33,6 +37,7 @@
     hasUpdate = false,
     onopen,
     onnew,
+    onvoice,
     onback,
     onclearTag,
     onselectTag: _onselectTag,
@@ -54,6 +59,7 @@
     hasUpdate?: boolean;
     onopen: (id: string) => void;
     onnew: () => void;
+    onvoice?: (result: VoiceResult) => void | Promise<void>;
     onback: () => void;
     onclearTag?: () => void;
     onselectTag?: (tag: string | null) => void;
@@ -277,6 +283,14 @@
     return result;
   });
 
+  const voiceHandlers = createHoldTapHandlers(
+    () => "list",
+    () => Boolean(vault),
+    (res) => onvoice?.(res),
+  );
+  const listRecording = $derived(voiceState.status === "recording" && voiceState.target === "list");
+  const voiceBusy = $derived(voiceState.status === "transcribing");
+
   function thumbUrl(n: NoteRow): string | null {
     if (!n.thumb_hash || !n.thumb_key) return null;
     return thumbUrls[`${n.thumb_hash}:${n.thumb_key}`] ?? null;
@@ -424,6 +438,19 @@
         >
       {/if}
       {#if !trash}
+        {#if onvoice}
+          <button
+            type="button"
+            class="btn mic-hdr-btn"
+            class:recording={listRecording}
+            disabled={voiceBusy}
+            aria-label={t("voice.micLabel")}
+            title={t("voice.quickTooltip", { hotkey: formatHotkeyDisplay(prefs.voiceHotkey) })}
+            {...voiceHandlers}
+          >
+            <Mic size={17} />
+          </button>
+        {/if}
         <button
           type="button"
           class="btn"
@@ -556,6 +583,12 @@
                   <!-- Line 3: Metadata row -->
                   <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]" style="color: var(--fg-dim)">
                     <span class="shrink-0">{formatDate(n.updated_at)}</span>
+                    {#if n.source === "voice"}
+                      <span class="meta-pill voice">
+                        <Mic size={10} />
+                        <span>{vault ? t("voice.badgeLocal") : t("voice.badge")}</span>
+                      </span>
+                    {/if}
                     {#if n.has_pdf}
                       <span class="meta-pill pdf">PDF</span>
                     {/if}
@@ -591,18 +624,40 @@
   </div>
 
   {#if narrow && !trash}
-    <button
-      type="button"
-      class="absolute right-3 bottom-3 z-20 inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-sm font-semibold shadow-lg"
-      style="background: var(--accent); color: var(--accent-fg)"
-      onclick={onnew}
-    >
-      <Plus size={17} />
-      <span>{t("nav.newNote")}</span>
-      {#if vault}
-        <Lock size={14} class="opacity-90" />
+    <div class="fab-layer">
+      {#if voiceState.target === "list" && voiceState.status !== "idle"}
+        <div class="self-center">
+          <VoiceHud narrow={true} />
+        </div>
       {/if}
-    </button>
+      <div class="fab-cluster">
+        {#if onvoice}
+          <button
+            type="button"
+            class="fab-mic"
+            class:recording={listRecording}
+            disabled={voiceBusy}
+            aria-label={t("voice.micLabel")}
+            title={t("voice.micLabel")}
+            {...voiceHandlers}
+          >
+            <Mic size={20} />
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-sm font-semibold shadow-lg"
+          style="background: var(--accent); color: var(--accent-fg)"
+          onclick={onnew}
+        >
+          <Plus size={17} />
+          <span>{t("nav.newNote")}</span>
+          {#if vault}
+            <Lock size={14} class="opacity-90" />
+          {/if}
+        </button>
+      </div>
+    </div>
   {/if}
 </section>
 
@@ -733,5 +788,78 @@
     background: var(--accent-soft);
     color: var(--accent-strong);
     font-weight: 600;
+  }
+  .meta-pill.voice {
+    gap: 3px;
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-weight: 600;
+  }
+  .mic-hdr-btn {
+    color: var(--accent-strong);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  .mic-hdr-btn.recording {
+    background: var(--danger-solid);
+    color: var(--danger-fg);
+  }
+  .mic-hdr-btn:disabled {
+    opacity: 0.48;
+  }
+  .fab-layer {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .fab-layer > :global(*) {
+    pointer-events: auto;
+  }
+  .fab-cluster {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .fab-mic {
+    width: 44px;
+    height: 44px;
+    border-radius: 9999px;
+    background: var(--bg-elevated);
+    color: var(--accent-strong);
+    border: 1px solid var(--border);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 120ms, background 150ms, border-color 150ms, color 150ms;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  .fab-mic:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--bg-list);
+  }
+  .fab-mic:active:not(:disabled),
+  .fab-mic.recording {
+    transform: scale(0.95);
+    background: var(--danger-solid);
+    color: var(--danger-fg);
+    border-color: var(--danger-solid);
+  }
+  .fab-mic:disabled {
+    opacity: 0.48;
   }
 </style>

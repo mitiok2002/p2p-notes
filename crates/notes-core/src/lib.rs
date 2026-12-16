@@ -181,6 +181,7 @@ impl Core {
                         &c.title,
                         &c.snippet,
                         &c.body,
+                        &c.source,
                         &c.attachments,
                         &c.inline_tags,
                         &c.checklist,
@@ -387,6 +388,7 @@ impl Core {
                 &c.title,
                 &c.snippet,
                 &c.body,
+                &c.source,
                 &c.attachments,
                 &c.inline_tags,
                 &c.checklist,
@@ -518,6 +520,15 @@ impl Core {
 
     pub fn pin_note(&self, note_id: &str, pinned: bool) -> Result<()> {
         self.set_note_field(note_id, "pinned", pinned.into())
+    }
+
+    /// Sets the origin source (e.g. `"voice"` or `""`) in the note's Loro `meta` map.
+    pub fn set_note_source(&self, id: &str, source: &str) -> Result<()> {
+        Self::note_entry(&self.doc(CATALOG)?, id)?;
+        self.edit(&note_doc_id(id), |doc| {
+            doc.get_map("meta").insert("source", source)?;
+            Ok(())
+        })
     }
 
     pub fn delete_note(&self, note_id: &str) -> Result<()> {
@@ -1477,5 +1488,56 @@ mod tests {
         core.add_note_tag(&n, "inline", None).unwrap();
         assert_eq!(core.list_tags().unwrap().len(), 1);
         assert_eq!(core.list_notes(None, None, false, None, Some("inline")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_note_source_persists_across_reopen_and_reindex() {
+        let dir = tempfile::tempdir().unwrap();
+        let (note_id, vault_note_id) = {
+            let core = test_core(dir.path());
+            let n = core.create_note("").unwrap();
+            write_note(&core, &n, |_, ch| push_paragraph(ch, "Voice memo"));
+            core.set_note_source(&n, "voice").unwrap();
+            assert_eq!(core.list_notes(None, None, false, None, None).unwrap()[0].source, "voice");
+
+            core.vault_create_with("correct horse battery", KdfParams::TEST).unwrap();
+            let vn = core.vault_create_note().unwrap();
+            core.vault_set_note_source(&vn, "voice").unwrap();
+            assert_eq!(core.vault_list(None, false).unwrap()[0].source, "voice");
+            (n, vn)
+        };
+
+        // Reopen core, verify SQLite & vault packet persistence, and force a Loro reindex.
+        let core = test_core(dir.path());
+        assert_eq!(core.list_notes(None, None, false, None, None).unwrap()[0].source, "voice");
+
+        // Clear SQLite index row source and re-run extraction/indexing from Loro doc.
+        {
+            let doc = core.doc(&note_doc_id(&note_id)).unwrap();
+            let c = index::extract(&note_id, &doc);
+            assert_eq!(c.source, "voice");
+            let store = core.inner.store.lock().unwrap();
+            store.index_note_content(&note_id, "", "", "", "", &[], &[], &[]).unwrap();
+            assert_eq!(store.list_notes(None, None, false, None).unwrap()[0].source, "");
+            store
+                .index_note_content(
+                    &note_id,
+                    &c.title,
+                    &c.snippet,
+                    &c.body,
+                    &c.source,
+                    &c.attachments,
+                    &c.inline_tags,
+                    &c.checklist,
+                )
+                .unwrap();
+        }
+        assert_eq!(core.list_notes(None, None, false, None, None).unwrap()[0].source, "voice");
+
+        core.vault_unlock("correct horse battery").unwrap();
+        let vrows = core.vault_list(None, false).unwrap();
+        assert_eq!(vrows.len(), 1);
+        assert_eq!(vrows[0].id, vault_note_id);
+        assert_eq!(vrows[0].source, "voice");
     }
 }

@@ -2,6 +2,7 @@
 
 mod platform;
 mod updater;
+mod voice;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use notes_core::{
@@ -299,12 +300,12 @@ async fn join(s: State<'_, AppState>, code: String) -> R<String> {
 }
 
 #[derive(Serialize)]
-struct AttachmentInfo {
-    hash: String,
-    key: String,
-    size: u64,
-    name: String,
-    mime: String,
+pub(crate) struct AttachmentInfo {
+    pub hash: String,
+    pub key: String,
+    pub size: u64,
+    pub name: String,
+    pub mime: String,
 }
 
 #[tauri::command]
@@ -725,6 +726,8 @@ pub fn run() {
             let device_name = std::env::var("NOTES_DEVICE_NAME").unwrap_or_else(|_| default_device_name());
             let db_key = platform::database_key(app.handle())?;
             let core = Core::open(&Config { data_dir, device_name, public_network: true, db_key })?;
+            app.manage(voice::VoiceManager::new(core.data_dir().join("models")));
+            app.manage(AppState { core: core.clone() });
             let handle = app.handle().clone();
             let mut events = core.subscribe();
             tauri::async_runtime::spawn(async move {
@@ -769,13 +772,40 @@ pub fn run() {
             }
             #[cfg(target_os = "android")]
             {
-                use tauri_plugin_native::NativeExt;
-                let cleanup_handle = app.handle().clone();
+                let ort_handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    let _ = cleanup_handle.native().cleanup_stale_updates();
+                    use tauri_plugin_native::NativeExt;
+                    match ort_handle.native().load_onnx_runtime() {
+                        Ok(path) if !path.is_empty() => {
+                            std::env::set_var("ORT_DYLIB_PATH", &path);
+                            if let Err(e) =
+                                notes_ai::init_ort_dynamic_if_needed(Some(std::path::Path::new(&path)))
+                            {
+                                tracing::warn!("onnxruntime init failed at {path}: {e:#}");
+                            } else {
+                                tracing::info!("onnxruntime initialized from {path}");
+                            }
+                        }
+                        Ok(_) => {
+                            tracing::warn!("load_onnx_runtime returned empty path; trying fallback");
+                            if let Err(e) = notes_ai::init_ort_dynamic_if_needed(None) {
+                                tracing::warn!("onnxruntime fallback init failed: {e:#}");
+                            } else {
+                                tracing::info!("onnxruntime initialized via fallback");
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("load_onnx_runtime failed: {e}");
+                            if let Err(e) = notes_ai::init_ort_dynamic_if_needed(None) {
+                                tracing::warn!("onnxruntime fallback init failed: {e:#}");
+                            } else {
+                                tracing::info!("onnxruntime initialized via fallback");
+                            }
+                        }
+                    }
+                    let _ = ort_handle.native().cleanup_stale_updates();
                 });
             }
-            app.manage(AppState { core });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -854,6 +884,15 @@ pub fn run() {
             save_text_file,
             check_for_update,
             install_update,
+            voice::voice_models,
+            voice::voice_download_model,
+            voice::voice_cancel_download,
+            voice::voice_delete_model,
+            voice::voice_select_model,
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_cancel,
+            voice::set_note_source,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -13,7 +13,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
 import { LoroSyncPlugin, LoroUndoPlugin, redo, undo } from "loro-prosemirror";
-import { api, type AttachmentInfo } from "./api";
+import { api, type AttachmentInfo, type VoiceResult } from "./api";
 import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
 
@@ -73,7 +73,17 @@ const ICONS = {
     '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
     12,
   ),
+  play: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+  pause: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>',
 };
+
+function formatAudioTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const whole = Math.floor(sec);
+  const m = Math.floor(whole / 60);
+  const s = String(whole % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
 
 // ------------------------------------------------------------------------------ Attachment
 
@@ -108,14 +118,171 @@ const Attachment = Node.create<{ isVault: boolean }>({
       dom.className = "attachment";
       dom.contentEditable = "false";
       let url: string | null = null;
+      let audioEl: HTMLAudioElement | null = null;
       let cancelWait: (() => void) | null = null;
       let pdfOpen = false;
       let pdfTextCache: string | null | undefined = undefined;
       let pdfLoading = false;
       let currentState: "ready" | "missing" | "loading" = "loading";
+      let destroyed = false;
 
       const isImage = a.mime?.startsWith("image/");
+      const isAudio = a.mime?.startsWith("audio/");
       const isPdf = !isVault && (a.mime === "application/pdf" || a.name?.toLowerCase().endsWith(".pdf"));
+
+      const cleanupAudio = () => {
+        if (audioEl) {
+          audioEl.pause();
+          audioEl.removeAttribute("src");
+          audioEl.load();
+          audioEl = null;
+        }
+      };
+
+      const renderAudioCard = () => {
+        if (!audioEl) return;
+        currentState = "ready";
+        dom.replaceChildren();
+
+        const card = document.createElement("div");
+        card.className = "audio-card";
+
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "audio-play-btn";
+        playBtn.setAttribute("aria-label", t("voice.audioPlay"));
+        playBtn.innerHTML = ICONS.play;
+
+        const mid = document.createElement("div");
+        mid.className = "audio-mid";
+
+        const titleRow = document.createElement("div");
+        titleRow.className = "audio-title-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "audio-name";
+        nameEl.textContent = a.name || t("editor.fileDefault");
+        const timeEl = document.createElement("span");
+        timeEl.className = "audio-time";
+        timeEl.textContent = "0:00 / 0:00";
+        titleRow.append(nameEl, timeEl);
+
+        const track = document.createElement("div");
+        track.className = "audio-track";
+        track.setAttribute("role", "slider");
+        track.tabIndex = 0;
+        track.setAttribute("aria-label", t("voice.audioSeek"));
+        track.setAttribute("aria-valuemin", "0");
+        track.setAttribute("aria-valuemax", "100");
+        track.setAttribute("aria-valuenow", "0");
+        const fill = document.createElement("div");
+        fill.className = "audio-fill";
+        fill.style.width = "0%";
+        track.append(fill);
+
+        const foot = document.createElement("div");
+        foot.className = "audio-foot";
+        const metaLeft = document.createElement("span");
+        metaLeft.className = "tabular-nums";
+        metaLeft.textContent = `${formatSize(a.size)} · ${t("voice.audioFormat")}`;
+        const footRight = document.createElement("span");
+        footRight.className = "audio-foot-right";
+        const encBadge = document.createElement("span");
+        encBadge.textContent = `🔒 ${t("voice.audioEncrypted")}`;
+        const exportBtn = document.createElement("button");
+        exportBtn.type = "button";
+        exportBtn.className = "attachment-btn audio-export-btn";
+        exportBtn.textContent = isMobile() ? t("editor.fileSave") : t("editor.fileOpen");
+        exportBtn.onclick = async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            if (isMobile()) await saveToDevice(a);
+            else await api.openAttachment(a.hash, a.key, a.name);
+          } catch (err) {
+            window.dispatchEvent(new CustomEvent("notes-error", { detail: err }));
+          }
+        };
+        footRight.append(encBadge, exportBtn);
+        foot.append(metaLeft, footRight);
+
+        mid.append(titleRow, track, foot);
+        card.append(playBtn, mid);
+        dom.append(card);
+
+        const el = audioEl;
+        const syncUi = () => {
+          const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+          const cur = Math.min(dur || el.currentTime, el.currentTime || 0);
+          const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+          timeEl.textContent = `${formatAudioTime(cur)} / ${formatAudioTime(dur)}`;
+          fill.style.width = `${pct.toFixed(1)}%`;
+          track.setAttribute("aria-valuenow", String(Math.round(pct)));
+          const playing = !el.paused && !el.ended;
+          playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+          playBtn.setAttribute("aria-label", playing ? t("voice.audioPause") : t("voice.audioPlay"));
+        };
+
+        el.onloadedmetadata = syncUi;
+        el.ontimeupdate = syncUi;
+        el.onplay = syncUi;
+        el.onpause = syncUi;
+        el.onended = () => {
+          el.currentTime = 0;
+          syncUi();
+        };
+        el.onerror = () => {
+          toast(t("voice.audioError"));
+        };
+
+        playBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (el.paused) {
+            void el.play().catch(() => toast(t("voice.audioError")));
+          } else {
+            el.pause();
+          }
+        };
+
+        const seekAt = (clientX: number) => {
+          const rect = track.getBoundingClientRect();
+          if (rect.width <= 0 || !Number.isFinite(el.duration) || el.duration <= 0) return;
+          const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+          el.currentTime = ratio * el.duration;
+          syncUi();
+        };
+        let scrubbing = false;
+        track.onpointerdown = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          scrubbing = true;
+          track.setPointerCapture?.(e.pointerId);
+          seekAt(e.clientX);
+        };
+        track.onpointermove = (e) => {
+          if (scrubbing) seekAt(e.clientX);
+        };
+        track.onpointerup = () => {
+          scrubbing = false;
+        };
+        track.onpointercancel = () => {
+          scrubbing = false;
+        };
+        track.onkeydown = (e) => {
+          if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            el.currentTime = Math.min(el.duration, el.currentTime + 2);
+            syncUi();
+          } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            el.currentTime = Math.max(0, el.currentTime - 2);
+            syncUi();
+          }
+        };
+
+        syncUi();
+      };
 
       const renderCard = (state: "ready" | "missing" | "loading") => {
         currentState = state;
@@ -232,6 +399,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
         if (isImage) {
           try {
             const data = await api.readAttachment(a.hash, a.key);
+            if (destroyed) return;
             if (url) URL.revokeObjectURL(url);
             url = URL.createObjectURL(new Blob([data as BlobPart], { type: a.mime }));
             dom.replaceChildren();
@@ -240,14 +408,29 @@ const Attachment = Node.create<{ isVault: boolean }>({
             img.alt = a.name;
             img.className = "attachment-image";
             dom.append(img);
+            currentState = "ready";
           } catch {
-            renderCard("missing");
+            if (!destroyed) renderCard("missing");
+          }
+        } else if (isAudio) {
+          try {
+            const data = await api.readAttachment(a.hash, a.key);
+            if (destroyed) return;
+            cleanupAudio();
+            if (url) URL.revokeObjectURL(url);
+            url = URL.createObjectURL(new Blob([data as BlobPart], { type: a.mime || "audio/wav" }));
+            audioEl = new Audio(url);
+            audioEl.preload = "metadata";
+            renderAudioCard();
+          } catch {
+            if (!destroyed) renderCard("missing");
           }
         } else renderCard("ready");
       };
 
       const onPrefs = () => {
-        if (!isImage || currentState !== "ready") renderCard(currentState);
+        if (isAudio && currentState === "ready" && audioEl) renderAudioCard();
+        else if (!isImage || currentState !== "ready") renderCard(currentState);
       };
       window.addEventListener("notes-prefs-changed", onPrefs);
 
@@ -257,10 +440,12 @@ const Attachment = Node.create<{ isVault: boolean }>({
         dom,
         ignoreMutation: () => true,
         stopEvent: (e: Event) =>
-          (e.type === "click" || e.type === "mousedown") &&
-          Boolean((e.target as HTMLElement | null)?.closest("button, a, .attachment-pdf-text")),
+          (e.type === "click" || e.type === "mousedown" || e.type === "pointerdown") &&
+          Boolean((e.target as HTMLElement | null)?.closest("button, a, .attachment-pdf-text, .audio-track")),
         destroy() {
+          destroyed = true;
           cancelWait?.();
+          cleanupAudio();
           window.removeEventListener("notes-prefs-changed", onPrefs);
           if (url) URL.revokeObjectURL(url);
         },
@@ -1426,6 +1611,29 @@ export function openNote(
       editor.destroy();
     },
   };
+}
+
+export function insertVoiceResult(editor: Editor, result: VoiceResult) {
+  const raw = result.text.trim();
+  const chain = editor.chain().focus();
+
+  if (raw) {
+    const { $from } = editor.state.selection;
+    let textToInsert = raw;
+    if ($from.parent.isTextblock && $from.parentOffset > 0) {
+      const prevChar = $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset);
+      if (prevChar && !/\s/.test(prevChar)) {
+        textToInsert = " " + raw;
+      }
+    }
+    chain.insertContent(textToInsert);
+  }
+
+  if (result.attachment) {
+    chain.insertContent({ type: "attachment", attrs: result.attachment });
+  }
+
+  chain.run();
 }
 
 export const editorUndo = (e: Editor) => undo(e.state, e.view.dispatch);
