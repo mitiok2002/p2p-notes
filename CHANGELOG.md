@@ -2,6 +2,24 @@
 
 All notable changes to **Notes P2P** are documented in this file.
 
+## [0.2.1] - 2026-12-16
+
+### Added
+
+- **Mobile-First Android Navigation & Back Stack:** Added bottom tab bar (`Notes`, `Tasks`, `Vault`, `Devices`), slide-over Folders & Tags drawer, bottom formatting toolbar in the editor, and full Android Back stack handling across popovers, dialogs, drawer, editor, filters, and tabs.
+- **Design System & Native Web Primitives (`DESIGN.md`):** WCAG AA light/dark surface & contrast tokens, native `<dialog>` modals, `[popover]` menus, `<meter>`/`<progress>` indicators, and medium-desktop slide-over drawer.
+
+### Changed
+
+- **Refreshed Settings & Sidebar UX:** Redesigned Settings with grouped cards and a 3-position theme capsule (`System / Dark / Light`); moved inline tags from the note list into the mobile drawer; replaced inline folder action icons with a long-press / right-click context menu; updated Vault lock behavior to return cleanly to All Notes with a toast and unified `+ New note` Vault FAB.
+- **Faster Editor & Async IPC:** Converted hot-path Rust Tauri commands to async (`spawn_blocking`), debounced CRDT flushes with guaranteed flush on blur/hide/unload, and optimized code-block syntax highlighting and mobile selection reactivity.
+
+### Fixed
+
+- **Android Text Selection Across Paragraphs & Checklists:** Upgraded `prosemirror-view` to `1.44.4` to eliminate superfluous DOM selection rewrites at block boundaries that terminated native Android selection handle drags after two paragraphs or checklist items.
+- **Folder Moving in Sidebar:** Fixed a Svelte 5 reactive `{@const}` null-dereference that prevented moving nested folders to root or other folders via the Move Folder dialog.
+- **Android 16 KB APK CI Packaging:** Removed the incompatible `-p` flag alongside `zipalign -P 16` in the release workflow.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
@@ -27,4 +45,5 @@ Initial MVP release of **Notes P2P**, serverless peer-to-peer notes and encrypte
 - **Encrypted Local Database:** SQLCipher database encryption backed by macOS Keychain (`com.mitiok2002.notesp2p` for Team-ID signed builds, `0600` `db-key.bin` fallback for ad-hoc local builds) and Android Keystore.
 - **Desktop, Android & Headless CLI:** Tauri v2 + Svelte 5 + TipTap app for macOS and Android, native Android plugin (`crates/tauri-plugin-native`), browser mock mode (`npx vite`), and headless TCP CLI (`crates/notes-core/examples/cli.rs`).
 
+[0.2.1]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mitiok2002/p2p-notes/releases/tag/v0.2.0

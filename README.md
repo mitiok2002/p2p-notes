@@ -38,7 +38,7 @@ Prebuilt installers and packages are published on [GitHub Releases](https://gith
 ### Features
 
 - **CRDT Notes & Organization (`crates/notes-core`):** Conflict-free note documents backed by **Loro** (`loro-prosemirror`), Apple Notes-style date and folder grouping, **nested folders** (`parent_id`), inline **`#tags`**, pinned notes, and 30-day trash recovery.
-- **Rich Editor & Typography (`src/`):** Svelte 5 + TipTap v3 editor supporting headings, checklists, links, blockquotes, syntax-highlighted code blocks, **Sans / Serif / Mono** font choices, **Light / Dark / System** themes, and **English / Russian** (`EN` / `RU`) localization.
+- **Rich Editor & Typography (`src/`):** Svelte 5 + TipTap v3 editor supporting headings, checklists, links, blockquotes, syntax-highlighted code blocks, **Sans / Serif / Mono** font choices, **Light / Dark / System** themes, **English / Russian** (`EN` / `RU`) localization, mobile bottom tab navigation with slide-over folders/tags drawer, and native dialogs.
 - **Unified Tasks View:** Combines standalone Quick Tasks (`tasks` document) and dated note checklist items into one view with a localized mini-calendar.
 - **Full-Text & PDF Search:** Local SQLite **FTS5** full-text index covering note text and extracted **PDF text layers** for attached PDFs in regular notes.
 - **Encrypted Attachments:** Attached files are stored in `blobs/` sealed with **XChaCha20-Poly1305** using per-file random keys embedded in the note's attachment node.
@@ -154,7 +154,7 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 ### Основные возможности
 
 - **CRDT-заметки и структура (`crates/notes-core`):** заметки как **Loro** CRDT-документы (`loro-prosemirror`), группировка списка по датам и папкам в стиле Apple Notes, **вложенные папки** (`parent_id`), встроенные **`#теги`**, закреплённые заметки и корзина с 30-дневным хранением.
-- **Редактор и оформление (`src/`):** Svelte 5 + TipTap v3 — заголовки, чек-листы, ссылки, цитаты, блоки кода с подсветкой, выбор шрифта (**Sans / Serif / Mono**), **Светлая / Тёмная / Системная** темы и полная **RU / EN** локализация.
+- **Редактор и оформление (`src/`):** Svelte 5 + TipTap v3 — заголовки, чек-листы, ссылки, цитаты, блоки кода с подсветкой, выбор шрифта (**Sans / Serif / Mono**), **Светлая / Тёмная / Системная** темы, полная **RU / EN** локализация, мобильная нижняя навигация со шторкой папок/тегов и нативные диалоги.
 - **Единые задачи:** объединяет «Быстрые задачи» (документ `tasks`) и чек-листы из заметок с датами на одном экране с локализованным мини-календарём.
 - **Полнотекстовый поиск и PDF:** SQLite **FTS5** по всем обычным заметкам, включая извлечение и индексацию **текстового слоя PDF**-вложений.
 - **Зашифрованные вложения:** файлы хранятся в `blobs/` и шифруются **XChaCha20-Poly1305** со случайным ключом на файл (ключ хранится в узле вложения внутри заметки).
