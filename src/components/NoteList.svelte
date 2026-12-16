@@ -1,12 +1,27 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
-  import { ChevronLeft, FileText, Lock, Paperclip, Pin, Search, Settings, SquarePen, Trash2, X } from "@lucide/svelte";
-  import { api, type Folder, type NoteRow, type View } from "../lib/api";
+  import { onDestroy, onMount, untrack } from "svelte";
+  import {
+    ChevronLeft,
+    FileText,
+    Lock,
+    Menu,
+    MoreHorizontal,
+    Paperclip,
+    Pin,
+    Plus,
+    Search,
+    Settings,
+    SquarePen,
+    Trash2,
+    X,
+  } from "@lucide/svelte";
+  import { api, type Folder, type NoteRow, type TagCount, type View } from "../lib/api";
   import { formatDate, formatMonthYear, t } from "../lib/i18n";
 
   let {
     notes,
     folders = [],
+    tags = [],
     view = { kind: "all" },
     activeTag = null,
     title,
@@ -14,14 +29,19 @@
     trash,
     query = $bindable(),
     selected,
+    hasUpdate = false,
     onopen,
     onnew,
     onback,
     onclearTag,
+    onselectTag,
+    onopenDrawer,
+    onopenSettings,
     vault,
   }: {
     notes: NoteRow[];
     folders?: Folder[];
+    tags?: TagCount[];
     view?: View;
     activeTag?: string | null;
     title: string;
@@ -29,13 +49,45 @@
     trash: boolean;
     query: string;
     selected: string | null;
+    hasUpdate?: boolean;
     onopen: (id: string) => void;
     onnew: () => void;
     onback: () => void;
     onclearTag?: () => void;
+    onselectTag?: (tag: string | null) => void;
+    onopenDrawer?: () => void;
+    onopenSettings?: () => void;
     /** Vault list: lock, settings and a trash toggle in the header. */
     vault?: { onlock: () => void; onsettings: () => void; ontrash: () => void };
   } = $props();
+
+  let vaultMenuEl: HTMLElement | undefined = $state();
+  let vaultMenuBtn: HTMLButtonElement | undefined = $state();
+  let vaultMenuOpen = $state(false);
+  let vaultMenuPos = $state({ top: 52, right: 12 });
+  let wasVaultMenuOpenOnPointerDown = false;
+
+  function toggleVaultMenu() {
+    if (wasVaultMenuOpenOnPointerDown) {
+      wasVaultMenuOpenOnPointerDown = false;
+      return;
+    }
+    if (!vaultMenuEl) return;
+    if (vaultMenuBtn) {
+      const rect = vaultMenuBtn.getBoundingClientRect();
+      vaultMenuPos = {
+        top: Math.round(rect.bottom + 6),
+        right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+      };
+    }
+    vaultMenuEl.togglePopover();
+  }
+
+  function closeVaultMenu() {
+    if (vaultMenuEl?.matches(":popover-open")) {
+      vaultMenuEl.hidePopover();
+    }
+  }
 
   const hasSubfolders = $derived(
     view.kind === "folder" && folders.some((f) => f.parent_id === view.id),
@@ -74,10 +126,31 @@
 
   $effect(() => {
     blobTick;
+    const needed = new Set<string>();
+    for (const n of notes) {
+      if (n.thumb_hash && n.thumb_key) {
+        needed.add(`${n.thumb_hash}:${n.thumb_key}`);
+      }
+    }
+    const currentThumbs = untrack(() => thumbUrls);
+    let pruned = false;
+    const nextThumbs: Record<string, string> = {};
+    for (const [k, url] of Object.entries(currentThumbs)) {
+      if (needed.has(k)) {
+        nextThumbs[k] = url;
+      } else {
+        URL.revokeObjectURL(url);
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      thumbUrls = nextThumbs;
+    }
+
     for (const n of notes) {
       if (!n.thumb_hash || !n.thumb_key) continue;
       const cacheKey = `${n.thumb_hash}:${n.thumb_key}`;
-      if (thumbUrls[cacheKey] || pendingThumbs.has(cacheKey) || missingThumbs.has(cacheKey)) continue;
+      if (nextThumbs[cacheKey] || pendingThumbs.has(cacheKey) || missingThumbs.has(cacheKey)) continue;
       const hash = n.thumb_hash;
       const key = n.thumb_key;
       const mime = n.thumb_mime || "image/png";
@@ -91,7 +164,12 @@
           }
           const bytes = await api.readAttachment(hash, key);
           const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: mime }));
-          thumbUrls = { ...thumbUrls, [cacheKey]: url };
+          const stillNeeded = notes.some((item) => item.thumb_hash === hash && item.thumb_key === key);
+          if (!stillNeeded) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          thumbUrls = { ...untrack(() => thumbUrls), [cacheKey]: url };
         } catch {
           missingThumbs.add(cacheKey);
         } finally {
@@ -201,55 +279,219 @@
     if (!n.thumb_hash || !n.thumb_key) return null;
     return thumbUrls[`${n.thumb_hash}:${n.thumb_key}`] ?? null;
   }
+
+  const showTagStrip = $derived(narrow && !vault && !trash && tags.length > 0);
+  const showActiveTagChip = $derived(
+    Boolean(activeTag) && (!showTagStrip || !tags.some((tg) => tg.tag === activeTag)),
+  );
 </script>
 
 <section
-  class="safe-top flex h-full flex-col border-r {narrow ? 'w-full' : 'w-80 shrink-0'}"
+  class="safe-top relative flex h-full flex-col border-r {narrow ? 'w-full' : 'w-80 shrink-0'}"
   style="background: var(--bg-list); border-color: var(--border)"
 >
-  <header class="flex items-center gap-2 px-3 pt-3 pb-2">
-    {#if narrow}
-      <button class="btn" onclick={onback} title={t("list.foldersBack")}><ChevronLeft size={20} /></button>
-    {/if}
-    <h1 class="flex-1 truncate text-base font-semibold">{title}</h1>
-    {#if vault}
+  <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
+    {#if narrow && !vault}
       <button
+        type="button"
         class="btn"
-        class:on={trash}
-        onclick={vault.ontrash}
-        title={trash ? t("list.backToVault") : t("list.vaultTrash")}><Trash2 size={17} /></button
+        aria-label={t("nav.folders")}
+        title={t("nav.folders")}
+        onclick={() => (onopenDrawer ? onopenDrawer() : onback())}
       >
-      <button class="btn" onclick={vault.onsettings} title={t("list.vaultSettings")}><Settings size={17} /></button>
-      <button class="btn" onclick={vault.onlock} title={t("list.lockVault")}><Lock size={17} /></button>
-    {/if}
-    {#if !trash}
-      <button class="btn" onclick={onnew} title={t("list.newNoteShortcut")}><SquarePen size={18} /></button>
+        <Menu size={20} />
+      </button>
+      <h1 class="flex-1 truncate text-base font-semibold">{title}</h1>
+      <button
+        type="button"
+        class="btn relative"
+        aria-label={t("sidebar.settings")}
+        title={t("sidebar.settings")}
+        onclick={() => onopenSettings?.()}
+      >
+        <Settings size={18} />
+        {#if hasUpdate}
+          <span class="update-dot" aria-hidden="true"></span>
+        {/if}
+      </button>
+    {:else if narrow && vault}
+      {#if trash}
+        <button
+          type="button"
+          class="btn"
+          aria-label={t("list.backToVault")}
+          title={t("list.backToVault")}
+          onclick={vault.ontrash}
+        >
+          <ChevronLeft size={20} />
+        </button>
+      {/if}
+      <h1 class="flex-1 truncate text-base font-semibold">{title}</h1>
+      <button
+        type="button"
+        class="btn"
+        aria-label={t("list.lockVault")}
+        title={t("list.lockVault")}
+        onclick={vault.onlock}
+      >
+        <Lock size={17} />
+      </button>
+      <button
+        bind:this={vaultMenuBtn}
+        type="button"
+        class="btn"
+        aria-label={t("nav.moreActions")}
+        title={t("nav.moreActions")}
+        aria-haspopup="menu"
+        aria-expanded={vaultMenuOpen}
+        aria-controls="vault-more-menu"
+        onpointerdown={() => {
+          wasVaultMenuOpenOnPointerDown = vaultMenuOpen;
+        }}
+        onclick={toggleVaultMenu}
+      >
+        <MoreHorizontal size={18} />
+      </button>
+      <div
+        bind:this={vaultMenuEl}
+        id="vault-more-menu"
+        popover="auto"
+        role="menu"
+        aria-label={t("nav.moreActions")}
+        class="np-popover vault-menu"
+        style="top: {vaultMenuPos.top}px; right: {vaultMenuPos.right}px"
+        ontoggle={(e) => (vaultMenuOpen = (e as ToggleEvent).newState === "open")}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          class="vault-menu-item"
+          class:active={trash}
+          onclick={() => {
+            closeVaultMenu();
+            vault.ontrash();
+          }}
+        >
+          <Trash2 size={15} />
+          <span>{trash ? t("list.backToVault") : t("list.vaultTrash")}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="vault-menu-item"
+          onclick={() => {
+            closeVaultMenu();
+            vault.onsettings();
+          }}
+        >
+          <Settings size={15} />
+          <span>{t("list.vaultSettings")}</span>
+        </button>
+      </div>
+    {:else}
+      <h1 class="flex-1 truncate text-base font-semibold">{title}</h1>
+      {#if vault}
+        <button
+          type="button"
+          class="btn"
+          class:on={trash}
+          aria-pressed={trash}
+          aria-label={trash ? t("list.backToVault") : t("list.vaultTrash")}
+          title={trash ? t("list.backToVault") : t("list.vaultTrash")}
+          onclick={vault.ontrash}><Trash2 size={17} /></button
+        >
+        <button
+          type="button"
+          class="btn"
+          aria-label={t("list.vaultSettings")}
+          title={t("list.vaultSettings")}
+          onclick={vault.onsettings}><Settings size={17} /></button
+        >
+        <button
+          type="button"
+          class="btn"
+          aria-label={t("list.lockVault")}
+          title={t("list.lockVault")}
+          onclick={vault.onlock}><Lock size={17} /></button
+        >
+      {/if}
+      {#if !trash}
+        <button
+          type="button"
+          class="btn"
+          aria-label={t("list.newNoteShortcut")}
+          title={t("list.newNoteShortcut")}
+          onclick={onnew}><SquarePen size={18} /></button
+        >
+      {/if}
     {/if}
   </header>
 
-  <div class="px-3 pb-2">
+  <div class="px-3 pt-2.5 pb-2">
     <label
-      class="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm"
+      class="search-box flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm"
       style="background: var(--bg); border-color: var(--border)"
     >
       <Search size={14} style="color: var(--fg-dim)" />
-      <input class="flex-1 bg-transparent outline-none" placeholder={t("common.search")} bind:value={query} />
+      <input
+        class="search-input flex-1 bg-transparent outline-none"
+        placeholder={t("common.search")}
+        aria-label={t("common.search")}
+        bind:value={query}
+      />
       {#if query}
-        <button type="button" class="text-xs opacity-60 hover:opacity-100" onclick={() => (query = "")}>
+        <button
+          type="button"
+          class="inline-flex min-h-[28px] min-w-[28px] items-center justify-center rounded opacity-60 hover:opacity-100"
+          aria-label={t("common.clear")}
+          title={t("common.clear")}
+          onclick={() => (query = "")}
+        >
           <X size={13} />
         </button>
       {/if}
     </label>
   </div>
 
-  {#if activeTag || (hasSubfolders && !trash)}
+  {#if showTagStrip}
+    <div
+      class="tag-strip flex shrink-0 items-center gap-1.5 overflow-x-auto px-3 pb-2"
+      role="group"
+      aria-label={t("sidebar.tags")}
+    >
+      <button
+        type="button"
+        class="tag-chip"
+        class:active={activeTag === null}
+        aria-pressed={activeTag === null}
+        onclick={() => onselectTag?.(null)}
+      >
+        {t("nav.allTags")}
+      </button>
+      {#each tags as tg (tg.tag)}
+        <button
+          type="button"
+          class="tag-chip"
+          class:active={activeTag === tg.tag}
+          aria-pressed={activeTag === tg.tag}
+          onclick={() => onselectTag?.(activeTag === tg.tag ? null : tg.tag)}
+        >
+          <span>#{tg.tag}</span>
+          <span class="tag-chip-count tabular-nums">{tg.count}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
+  {#if showActiveTagChip || (hasSubfolders && !trash)}
     <div class="flex flex-wrap items-center justify-between gap-2 px-3 pb-2">
-      {#if activeTag}
+      {#if showActiveTagChip && activeTag}
         <button
           type="button"
           class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium"
           style="background: var(--accent-soft); color: var(--accent-strong)"
           title={t("list.clearTag")}
+          aria-label={t("list.clearTag")}
           onclick={() => onclearTag?.()}
         >
           <span>#{activeTag}</span>
@@ -260,17 +502,24 @@
       {/if}
 
       {#if hasSubfolders && !trash}
-        <div class="inline-flex rounded-full border p-0.5 text-xs" style="border-color: var(--border); background: var(--bg)">
+        <div
+          class="inline-flex rounded-full border p-0.5 text-xs"
+          style="border-color: var(--border); background: var(--bg)"
+          role="group"
+          aria-label={t("list.groupByFolder")}
+        >
           <button
             type="button"
             class="seg-pill"
             class:active={groupMode === "folder"}
+            aria-pressed={groupMode === "folder"}
             onclick={() => (groupMode = "folder")}>{t("list.groupByFolder")}</button
           >
           <button
             type="button"
             class="seg-pill"
             class:active={groupMode === "date"}
+            aria-pressed={groupMode === "date"}
             onclick={() => (groupMode = "date")}>{t("list.groupByDate")}</button
           >
         </div>
@@ -282,7 +531,10 @@
     <p class="px-4 pb-2 text-xs" style="color: var(--fg-dim)">{t("list.trashNotice")}</p>
   {/if}
 
-  <div class="flex-1 overflow-y-auto" style="padding-bottom: calc(1.25rem + var(--safe-bottom))">
+  <div
+    class="flex-1 overflow-y-auto"
+    style={narrow ? "padding-bottom: calc(5rem + var(--safe-bottom))" : "padding-bottom: calc(1.25rem + var(--safe-bottom))"}
+  >
     {#each groups as g (g.key)}
       {#if g.label}
         <div class="group-hdr">{g.label}</div>
@@ -291,7 +543,13 @@
         {#each g.items as n (n.id)}
           {@const tUrl = thumbUrl(n)}
           <li>
-            <button class="note" class:active={n.id === selected} onclick={() => onopen(n.id)}>
+            <button
+              type="button"
+              class="note"
+              class:active={n.id === selected}
+              aria-current={selected === n.id ? "true" : undefined}
+              onclick={() => onopen(n.id)}
+            >
               <div class="flex items-start gap-2.5">
                 <div class="min-w-0 flex-1">
                   <!-- Line 1: Title -->
@@ -353,27 +611,119 @@
       </div>
     {/each}
   </div>
-</section>
 
-<svelte:window
-  onkeydown={(e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n" && !trash) {
-      e.preventDefault();
-      onnew();
-    }
-  }}
-/>
+  {#if narrow && !trash}
+    <button
+      type="button"
+      class="absolute right-3 bottom-3 z-20 inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-sm font-semibold shadow-lg"
+      style="background: var(--accent); color: var(--accent-fg)"
+      onclick={onnew}
+    >
+      <Plus size={17} />
+      <span>{vault ? t("nav.newVaultNote") : t("nav.newNote")}</span>
+    </button>
+  {/if}
+</section>
 
 <style>
   .btn {
     padding: 5px;
     border-radius: 6px;
     color: var(--fg-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .btn:hover,
   .btn.on {
     background: var(--bg-hover);
     color: var(--fg);
+  }
+  .update-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--accent);
+  }
+  .np-popover.vault-menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    min-width: 196px;
+    padding: 0.35rem;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  }
+  .vault-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.5rem 0.65rem;
+    border-radius: 7px;
+    font-size: 0.85rem;
+    text-align: left;
+    color: var(--fg);
+  }
+  .vault-menu-item:hover {
+    background: var(--bg-hover);
+  }
+  .vault-menu-item.active {
+    background: var(--bg-sel);
+    color: var(--sel-fg);
+    font-weight: 500;
+  }
+  .search-box {
+    transition: border-color 0.12s, box-shadow 0.12s;
+  }
+  .search-box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .search-input:focus-visible {
+    outline: none;
+  }
+  .tag-strip {
+    scrollbar-width: none;
+  }
+  .tag-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex: none;
+    min-height: 30px;
+    padding: 0.18rem 0.62rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.76rem;
+    white-space: nowrap;
+  }
+  .tag-chip:hover {
+    background: var(--bg-hover);
+  }
+  .tag-chip.active {
+    border-color: var(--accent);
+    background: var(--bg-sel);
+    color: var(--sel-fg);
+    font-weight: 500;
+  }
+  .tag-chip-count {
+    font-size: 0.68rem;
+    color: var(--fg-dim);
+  }
+  .tag-chip.active .tag-chip-count {
+    color: var(--sel-fg);
   }
   .seg-pill {
     padding: 0.12rem 0.5rem;
@@ -383,17 +733,18 @@
   .seg-pill.active {
     background: var(--accent-soft);
     color: var(--accent-strong);
-    font-weight: 550;
+    font-weight: 500;
   }
   .group-hdr {
     padding: 0.55rem 0.95rem 0.25rem;
     font-size: 0.7rem;
-    font-weight: 650;
+    font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--fg-dim);
   }
   .note {
+    position: relative;
     display: block;
     width: calc(100% - 1rem);
     margin: 0 0.5rem 2px;
@@ -401,14 +752,27 @@
     border-radius: 9px;
     text-align: left;
     font-size: 0.875rem;
-    border-bottom: 1px solid var(--border);
+  }
+  .note::after {
+    content: "";
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 0;
+    height: 1px;
+    background: var(--border);
+    pointer-events: none;
   }
   .note:hover {
     background: var(--bg-hover);
   }
   .note.active {
     background: var(--bg-sel);
-    border-color: transparent;
+  }
+  .note:hover::after,
+  .note.active::after,
+  li:last-child .note::after {
+    display: none;
   }
   .meta-pill {
     display: inline-flex;

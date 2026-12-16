@@ -1,16 +1,16 @@
 <script lang="ts">
-  import { onMount } from "svelte";
   import {
     Calendar,
     CalendarClock,
     Check,
     ChevronDown,
-    ChevronLeft,
     ChevronRight,
     ExternalLink,
     FileText,
     Inbox,
+    Pencil,
     Plus,
+    Settings,
     Trash2,
     X,
   } from "@lucide/svelte";
@@ -20,27 +20,31 @@
     type QuickTask,
   } from "../lib/api";
   import { formatDueDate, t, todayIso } from "../lib/i18n";
-  import MiniCalendar from "./MiniCalendar.svelte";
+  import DueDatePopover from "./DueDatePopover.svelte";
   import ModalDialog from "./ModalDialog.svelte";
 
   let {
     narrow,
     pane = "list",
     tick = 0,
+    hasUpdate = false,
     onbackToSidebar,
     onopenDetail,
     onbackToList,
     onopenNote,
+    onopenSettings,
     onerror,
     oncountsChanged,
   }: {
     narrow: boolean;
     pane?: "list" | "editor";
     tick?: number;
-    onbackToSidebar: () => void;
-    onopenDetail: () => void;
-    onbackToList: () => void;
+    hasUpdate?: boolean;
+    onbackToSidebar?: () => void;
+    onopenDetail?: () => void;
+    onbackToList?: () => void;
     onopenNote: (noteId: string, folderId: string) => void;
+    onopenSettings?: () => void;
     onerror: (e: unknown) => void;
     oncountsChanged?: (openCount: number) => void;
   } = $props();
@@ -59,7 +63,6 @@
   // Quick-add state
   let addText = $state("");
   let addDue = $state<string | null>(todayIso());
-  let showAddDueMenu = $state(false);
   let addingBusy = $state(false);
 
   // New note-list inline creator
@@ -70,16 +73,12 @@
   let editingId = $state<string | null>(null);
   let editText = $state("");
 
-  // Due picker popover on individual task row
-  let dueMenuKey = $state<string | null>(null);
-
   // Completed drawer
   let completedOpen = $state(false);
   let clearConfirm = $state<{ message: string; action: () => Promise<void> } | null>(null);
 
   const today = $derived(todayIso());
   const tomorrow = $derived(todayIso(1));
-  const in3Days = $derived(todayIso(3));
 
   type UnifiedTask =
     | {
@@ -118,10 +117,6 @@
     }
   }
 
-  onMount(() => {
-    load();
-  });
-
   $effect(() => {
     tick;
     load();
@@ -129,12 +124,10 @@
 
   function selectSection(next: Section) {
     section = next;
-    dueMenuKey = null;
     completedOpen = false;
     if (next.kind === "today") addDue = today;
     else if (next.kind === "upcoming") addDue = tomorrow;
     else addDue = null;
-    if (narrow) onopenDetail();
   }
 
   // All unified items across quick tasks + note checklists
@@ -268,7 +261,6 @@
         await api.createQuickTask(text, addDue);
       }
       addText = "";
-      showAddDueMenu = false;
       await load();
     } catch (e) {
       onerror(e);
@@ -305,7 +297,6 @@
   }
 
   async function setItemDue(item: UnifiedTask, due: string | null) {
-    dueMenuKey = null;
     try {
       if (item.kind === "quick") {
         await api.updateQuickTask(item.id, due === null ? { clearDue: true } : { due });
@@ -367,55 +358,38 @@
   }
 
   const focusEl = (el: HTMLInputElement) => el.focus();
-
-  function handleWindowPointerDown(e: PointerEvent) {
-    if (!showAddDueMenu && dueMenuKey === null) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest(".due-picker-wrap")) return;
-    showAddDueMenu = false;
-    dueMenuKey = null;
-  }
-
-  function handleWindowKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape" && (showAddDueMenu || dueMenuKey !== null)) {
-      showAddDueMenu = false;
-      dueMenuKey = null;
-    }
-  }
 </script>
 
-<svelte:window onpointerdown={handleWindowPointerDown} onkeydown={handleWindowKeyDown} />
-
 <div class="flex h-full min-h-0 flex-1 overflow-hidden">
-  <!-- Middle column: Sections & Note Checklists -->
-  {#if !narrow || pane === "list"}
+  <!-- Desktop middle column: Sections & Note Checklists -->
+  {#if !narrow}
     <aside
-      class="safe-top flex h-full flex-col border-r {narrow ? 'w-full' : 'w-72 shrink-0'}"
+      class="safe-top flex h-full w-72 shrink-0 flex-col border-r"
       style="background: var(--bg-list); border-color: var(--border)"
     >
-      <header class="flex items-center gap-2 px-3 pt-3 pb-2">
-        {#if narrow}
-          <button type="button" class="icon-btn" onclick={onbackToSidebar} title={t("common.back")}>
-            <ChevronLeft size={20} />
-          </button>
-        {/if}
+      <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
         <h1 class="flex-1 truncate text-base font-semibold">{t("tasks.title")}</h1>
       </header>
 
-      <div class="flex-1 overflow-y-auto px-2 text-sm" style="padding-bottom: calc(1.25rem + var(--safe-bottom))">
+      <div class="flex-1 overflow-y-auto px-2 pt-2 text-sm" style="padding-bottom: calc(1.25rem + var(--safe-bottom))">
         <button
           type="button"
           class="sec-item"
           class:active={section.kind === "today"}
+          aria-current={section.kind === "today" ? "page" : undefined}
           onclick={() => selectSection({ kind: "today" })}
         >
           <Calendar size={16} style="color: var(--accent-strong)" />
           <span class="flex-1 truncate">{t("tasks.today")}</span>
           {#if overdueCount > 0}
-            <span class="pill-danger">{overdueCount}</span>
+            <span
+              class="overdue-dot"
+              title={`${t("tasks.overdue")}: ${overdueCount}`}
+              aria-label={`${t("tasks.overdue")}: ${overdueCount}`}
+            ></span>
           {/if}
           {#if todayCount > 0}
-            <span class="pill-count">{todayCount}</span>
+            <span class="pill-count tabular-nums">{todayCount}</span>
           {/if}
         </button>
 
@@ -423,12 +397,13 @@
           type="button"
           class="sec-item"
           class:active={section.kind === "upcoming"}
+          aria-current={section.kind === "upcoming" ? "page" : undefined}
           onclick={() => selectSection({ kind: "upcoming" })}
         >
           <CalendarClock size={16} style="color: var(--accent-strong)" />
           <span class="flex-1 truncate">{t("tasks.upcoming")}</span>
           {#if upcomingCount > 0}
-            <span class="pill-count">{upcomingCount}</span>
+            <span class="pill-count tabular-nums">{upcomingCount}</span>
           {/if}
         </button>
 
@@ -436,12 +411,13 @@
           type="button"
           class="sec-item"
           class:active={section.kind === "inbox"}
+          aria-current={section.kind === "inbox" ? "page" : undefined}
           onclick={() => selectSection({ kind: "inbox" })}
         >
           <Inbox size={16} style="color: var(--accent-strong)" />
           <span class="flex-1 truncate">{t("tasks.inbox")}</span>
           {#if inboxCount > 0}
-            <span class="pill-count">{inboxCount}</span>
+            <span class="pill-count tabular-nums">{inboxCount}</span>
           {/if}
         </button>
 
@@ -465,6 +441,7 @@
             class="mb-1.5 w-full rounded-lg border px-2.5 py-1.5 text-sm outline-none"
             style="border-color: var(--accent); background: var(--bg)"
             placeholder={t("tasks.newListPh")}
+            aria-label={t("tasks.newListPh")}
             bind:value={newListTitle}
             use:focusEl
             onblur={submitNewList}
@@ -487,18 +464,20 @@
             {@const done = total - nl.openCount}
             {@const pct = total ? Math.round((done / total) * 100) : 0}
             {@const isDim = nl.openCount === 0}
+            {@const isNoteActive = section.kind === "note" && section.noteId === nl.note_id}
             <button
               type="button"
               class="sec-item list-item"
               class:dimmed={isDim}
-              class:active={section.kind === "note" && section.noteId === nl.note_id}
+              class:active={isNoteActive}
+              aria-current={isNoteActive ? "page" : undefined}
               title={nl.note_title || t("common.untitled")}
               onclick={() => selectSection({ kind: "note", noteId: nl.note_id })}
             >
               <div class="flex w-full items-center gap-2">
                 <FileText size={15} class="shrink-0" style="color: var(--fg-dim)" />
                 <span class="min-w-0 flex-1 truncate">{nl.note_title || t("common.untitled")}</span>
-                <span class="pill-count">{nl.openCount}</span>
+                <span class="pill-count tabular-nums">{nl.openCount}</span>
               </div>
               <div class="flex w-full items-center gap-2 pl-6">
                 <div class="h-1 flex-1 overflow-hidden rounded-full" style="background: var(--border)">
@@ -518,321 +497,396 @@
     </aside>
   {/if}
 
-  <!-- Right column: Task list & Quick-Add -->
-  {#if !narrow || pane === "editor"}
-    <main class="safe-top flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
-      <header class="flex items-center gap-2 border-b px-4 py-2.5" style="border-color: var(--border)">
-        {#if narrow}
-          <button type="button" class="icon-btn" onclick={onbackToList} title={t("common.back")}>
-            <ChevronLeft size={20} />
-          </button>
-        {/if}
+  <!-- Task list & Quick-Add (unified screen on narrow, right column on desktop) -->
+  <main class="safe-top flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b px-4" style="border-color: var(--border)">
+      {#if narrow}
+        <h1 class="min-w-0 flex-1 truncate text-base font-semibold">{t("tasks.title")}</h1>
+      {:else}
         <h2 class="min-w-0 flex-1 truncate text-base font-semibold">{detailTitle}</h2>
-        {#if section.kind === "note" && selectedChecklist}
+      {/if}
+      {#if section.kind === "note" && selectedChecklist}
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:opacity-90"
+          style="border-color: var(--border); background: var(--bg-list)"
+          onclick={() => onopenNote(selectedChecklist.note_id, selectedChecklist.folder_id)}
+        >
+          <ExternalLink size={13} />
+          <span>{t("tasks.openNote")}</span>
+        </button>
+      {/if}
+      {#if narrow && onopenSettings}
+        <button
+          type="button"
+          class="icon-btn relative"
+          aria-label={t("sidebar.settings")}
+          title={t("sidebar.settings")}
+          onclick={onopenSettings}
+        >
+          <Settings size={18} />
+          {#if hasUpdate}
+            <span class="update-dot" aria-hidden="true"></span>
+          {/if}
+        </button>
+      {/if}
+    </header>
+
+    {#if narrow}
+      <div
+        class="section-strip flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-3 py-2"
+        style="border-color: var(--border); background: var(--bg-list)"
+        role="group"
+        aria-label={t("tasks.title")}
+      >
+        <button
+          type="button"
+          class="sec-chip"
+          class:active={section.kind === "today"}
+          class:danger={overdueCount > 0}
+          aria-pressed={section.kind === "today"}
+          onclick={() => selectSection({ kind: "today" })}
+        >
+          <Calendar size={13} />
+          <span>{t("tasks.today")}</span>
+          {#if todayCount > 0}
+            <span class="chip-count tabular-nums">{todayCount}</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          class="sec-chip"
+          class:active={section.kind === "inbox"}
+          aria-pressed={section.kind === "inbox"}
+          onclick={() => selectSection({ kind: "inbox" })}
+        >
+          <Inbox size={13} />
+          <span>{t("tasks.inbox")}</span>
+          {#if inboxCount > 0}
+            <span class="chip-count tabular-nums">{inboxCount}</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          class="sec-chip"
+          class:active={section.kind === "upcoming"}
+          aria-pressed={section.kind === "upcoming"}
+          onclick={() => selectSection({ kind: "upcoming" })}
+        >
+          <CalendarClock size={13} />
+          <span>{t("tasks.upcoming")}</span>
+          {#if upcomingCount > 0}
+            <span class="chip-count tabular-nums">{upcomingCount}</span>
+          {/if}
+        </button>
+
+        {#each sortedChecklists as nl (nl.note_id)}
+          {@const isNoteActive = section.kind === "note" && section.noteId === nl.note_id}
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:opacity-90"
-            style="border-color: var(--border); background: var(--bg-list)"
-            onclick={() => onopenNote(selectedChecklist.note_id, selectedChecklist.folder_id)}
+            class="sec-chip"
+            class:active={isNoteActive}
+            aria-pressed={isNoteActive}
+            onclick={() => selectSection({ kind: "note", noteId: nl.note_id })}
           >
-            <ExternalLink size={13} />
-            <span>{t("tasks.openNote")}</span>
+            <FileText size={13} />
+            <span class="max-w-[140px] truncate">{nl.note_title || t("common.untitled")}</span>
+            {#if nl.openCount > 0}
+              <span class="chip-count tabular-nums">{nl.openCount}</span>
+            {/if}
           </button>
-        {/if}
-      </header>
+        {/each}
 
-      <div class="min-h-0 flex-1 overflow-y-auto">
-        <div
-          class="mx-auto flex max-w-2xl flex-col gap-4 px-3 pt-4 sm:px-5"
-          style="padding-bottom: calc(1.25rem + var(--safe-bottom))"
+        <button
+          type="button"
+          class="sec-chip"
+          style="color: var(--accent-strong)"
+          onclick={() => (creatingList = true)}
         >
-          <!-- Quick-Add Bar -->
-          <form
-            class="relative flex flex-wrap items-center gap-2 rounded-xl border p-2 shadow-xs"
-            style="border-color: var(--border); background: var(--bg-list)"
-            onsubmit={(e) => {
-              e.preventDefault();
-              submitNewTask();
+          {t("tasks.newList")}
+        </button>
+      </div>
+    {/if}
+
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <div
+        class="mx-auto flex max-w-2xl flex-col gap-4 px-3 pt-4 sm:px-5 {narrow ? 'pb-16' : ''}"
+        style={narrow ? "padding-bottom: calc(4.5rem + var(--safe-bottom))" : "padding-bottom: calc(1.25rem + var(--safe-bottom))"}
+      >
+        {#if narrow && creatingList}
+          <input
+            class="w-full rounded-xl border px-3 py-2 text-sm outline-none"
+            style="border-color: var(--accent); background: var(--bg-list)"
+            placeholder={t("tasks.newListPh")}
+            aria-label={t("tasks.newListPh")}
+            bind:value={newListTitle}
+            use:focusEl
+            onblur={submitNewList}
+            onkeydown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                submitNewList();
+              }
+              if (e.key === "Escape") {
+                creatingList = false;
+                newListTitle = "";
+              }
             }}
-          >
-            <Plus size={16} class="ml-1 shrink-0" style="color: var(--accent-strong)" />
-            <input
-              class="np-editor-body min-w-[140px] flex-1 bg-transparent text-sm outline-none"
-              placeholder={t("tasks.addPlaceholder")}
-              bind:value={addText}
+          />
+        {/if}
+
+        <!-- Quick-Add Bar -->
+        <form
+          class="relative flex flex-wrap items-center gap-2 rounded-xl border p-2 shadow-xs"
+          style="border-color: var(--border); background: var(--bg-list)"
+          onsubmit={(e) => {
+            e.preventDefault();
+            submitNewTask();
+          }}
+        >
+          <Plus size={16} class="ml-1 shrink-0" style="color: var(--accent-strong)" />
+          <input
+            class="np-editor-body min-w-[140px] flex-1 bg-transparent text-sm outline-none"
+            placeholder={t("tasks.addPlaceholder")}
+            aria-label={t("tasks.addPlaceholder")}
+            bind:value={addText}
+          />
+
+          <div class="due-picker-wrap relative flex items-center gap-1.5">
+            <DueDatePopover
+              value={addDue}
+              onselect={(iso) => (addDue = iso)}
+              triggerLabel={addDue ? `${t("tasks.setDue")}: ${formatDueDate(addDue)}` : t("tasks.noDue")}
+              triggerTitle={t("tasks.setDue")}
+              triggerClass={`due-chip ${addDue !== null ? "set" : ""}`}
+              triggerText={addDue ? formatDueDate(addDue) : t("tasks.noDue")}
+              showClear={true}
             />
 
-            <div class="due-picker-wrap relative flex items-center gap-1.5">
-              <button
-                type="button"
-                class="due-chip"
-                class:set={addDue !== null}
-                onclick={() => {
-                  dueMenuKey = null;
-                  showAddDueMenu = !showAddDueMenu;
-                }}
-              >
-                <Calendar size={12} />
-                <span>{addDue ? formatDueDate(addDue) : t("tasks.noDue")}</span>
-              </button>
+            <button
+              type="submit"
+              class="rounded-lg px-3 py-1 text-xs font-semibold disabled:opacity-45"
+              style="background: var(--accent); color: var(--accent-fg)"
+              disabled={!addText.trim() || addingBusy}
+            >
+              {t("tasks.addBtn")}
+            </button>
+          </div>
+        </form>
 
-              {#if showAddDueMenu}
-                <div
-                  class="due-popover"
-                  style="background: var(--bg-elevated); border-color: var(--border)"
+        {#if loading}
+          <div class="py-6 text-center text-sm" style="color: var(--fg-dim)">{t("common.loading")}</div>
+        {:else}
+          <!-- Active Task Groups -->
+          {#each sectionData.groups as grp (grp.key)}
+            <section class="flex flex-col gap-1.5">
+              {#if grp.label}
+                <h3
+                  class="px-1 text-xs font-semibold tracking-wide uppercase"
+                  style="color: {grp.tone === 'danger' ? 'var(--danger)' : grp.tone === 'accent' ? 'var(--accent-strong)' : 'var(--fg-dim)'}"
                 >
-                  <button
-                    type="button"
-                    class="due-opt"
-                    onclick={() => ((addDue = today), (showAddDueMenu = false))}>{t("tasks.today")}</button
-                  >
-                  <button
-                    type="button"
-                    class="due-opt"
-                    onclick={() => ((addDue = tomorrow), (showAddDueMenu = false))}>{t("tasks.tomorrow")}</button
-                  >
-                  <button
-                    type="button"
-                    class="due-opt"
-                    onclick={() => ((addDue = in3Days), (showAddDueMenu = false))}>{t("tasks.in3Days")}</button
-                  >
-                  <button
-                    type="button"
-                    class="due-opt"
-                    onclick={() => ((addDue = null), (showAddDueMenu = false))}>{t("tasks.noDue")}</button
-                  >
-                  <div class="my-1 border-t" style="border-color: var(--border)"></div>
-                  <MiniCalendar
-                    value={addDue}
-                    onselect={(iso) => {
-                      addDue = iso;
-                      showAddDueMenu = false;
-                    }}
-                  />
-                </div>
+                  {grp.label} ({grp.items.length})
+                </h3>
               {/if}
+              <ul class="task-card" style="border-color: var(--border); background: var(--bg-list)">
+                {#each grp.items as item (item.key)}
+                  <li class="task-row">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={item.done}
+                      aria-label={t("tasks.toggleTask")}
+                      aria-describedby="task-text-{item.key}"
+                      class="check-box"
+                      class:checked={item.done}
+                      onclick={() => toggleItem(item)}
+                    >
+                      {#if item.done}<Check size={12} strokeWidth={3} />{/if}
+                    </button>
 
-              <button
-                type="submit"
-                class="rounded-lg px-3 py-1 text-xs font-semibold disabled:opacity-45"
-                style="background: var(--accent); color: var(--accent-fg)"
-                disabled={!addText.trim() || addingBusy}
-              >
-                {t("tasks.addBtn")}
-              </button>
-            </div>
-          </form>
-
-          {#if loading}
-            <div class="py-6 text-center text-sm" style="color: var(--fg-dim)">{t("common.loading")}</div>
-          {:else}
-            <!-- Active Task Groups -->
-            {#each sectionData.groups as grp (grp.key)}
-              <section class="flex flex-col gap-1.5">
-                {#if grp.label}
-                  <h3
-                    class="px-1 text-xs font-semibold tracking-wide uppercase"
-                    style="color: {grp.tone === 'danger' ? 'var(--danger)' : grp.tone === 'accent' ? 'var(--accent-strong)' : 'var(--fg-dim)'}"
-                  >
-                    {grp.label} ({grp.items.length})
-                  </h3>
-                {/if}
-                <ul class="task-card" style="border-color: var(--border); background: var(--bg-list)">
-                  {#each grp.items as item (item.key)}
-                    <li class="task-row">
-                      <button
-                        type="button"
-                        class="check-box"
-                        class:checked={item.done}
-                        onclick={() => toggleItem(item)}
-                        aria-label={item.text}
-                      >
-                        {#if item.done}<Check size={12} strokeWidth={3} />{/if}
-                      </button>
-
-                      <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                        <div class="min-w-0 flex-1">
-                          {#if item.kind === "quick" && editingId === item.id}
-                            <input
-                              class="np-editor-body w-full rounded border px-1.5 py-0.5 text-sm outline-none"
-                              style="border-color: var(--accent); background: var(--bg)"
-                              bind:value={editText}
-                              use:focusEl
-                              onblur={() => saveQuickEdit(item)}
-                              onkeydown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  saveQuickEdit(item);
-                                }
-                                if (e.key === "Escape") editingId = null;
-                              }}
-                            />
-                          {:else}
-                            <!-- svelte-ignore a11y_no_static_element_interactions -->
-                            <span
-                              class="np-editor-body block text-sm leading-snug break-words"
-                              ondblclick={() => {
-                                if (item.kind === "quick") {
-                                  editingId = item.id;
-                                  editText = item.text;
-                                }
-                              }}
-                            >
-                              {item.text || t("common.untitled")}
-                            </span>
-                          {/if}
-                        </div>
-
-                        <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
-                          {#if item.kind === "note" && section.kind !== "note"}
-                            <button
-                              type="button"
-                              class="origin-chip max-w-[180px] sm:max-w-[160px] truncate"
-                              title={item.noteTitle}
-                              onclick={() => onopenNote(item.noteId, item.folderId)}
-                            >
-                              {item.noteTitle}
-                            </button>
-                          {/if}
-
-                          <button
-                            type="button"
-                            class="due-chip"
-                            class:set={item.due !== null}
-                            class:overdue={!item.done && item.due !== null && item.due < today}
-                            class:today={!item.done && item.due === today}
-                            onclick={() => {
-                              showAddDueMenu = false;
-                              dueMenuKey = dueMenuKey === item.key ? null : item.key;
+                    <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                      <div class="min-w-0 flex-1">
+                        {#if item.kind === "quick" && editingId === item.id}
+                          <input
+                            class="np-editor-body w-full rounded border px-1.5 py-0.5 text-sm outline-none"
+                            style="border-color: var(--accent); background: var(--bg)"
+                            aria-label={t("tasks.editTask")}
+                            bind:value={editText}
+                            use:focusEl
+                            onblur={() => saveQuickEdit(item)}
+                            onkeydown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                saveQuickEdit(item);
+                              }
+                              if (e.key === "Escape") editingId = null;
+                            }}
+                          />
+                        {:else}
+                          <!-- svelte-ignore a11y_no_static_element_interactions -->
+                          <span
+                            id="task-text-{item.key}"
+                            class="np-editor-body block text-sm leading-snug break-words"
+                            ondblclick={() => {
+                              if (item.kind === "quick") {
+                                editingId = item.id;
+                                editText = item.text;
+                              }
                             }}
                           >
-                            <Calendar size={11} />
-                            <span>{item.due ? formatDueDate(item.due) : t("tasks.setDue")}</span>
+                            {item.text || t("common.untitled")}
+                          </span>
+                        {/if}
+                      </div>
+
+                      <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
+                        {#if item.kind === "note" && section.kind !== "note"}
+                          <button
+                            type="button"
+                            class="origin-chip max-w-[180px] sm:max-w-[160px] truncate"
+                            title={item.noteTitle}
+                            onclick={() => onopenNote(item.noteId, item.folderId)}
+                          >
+                            {item.noteTitle}
                           </button>
+                        {/if}
 
-                          {#if dueMenuKey === item.key}
-                            <div
-                              class="due-popover"
-                              style="background: var(--bg-elevated); border-color: var(--border)"
-                            >
-                              <button type="button" class="due-opt" onclick={() => setItemDue(item, today)}
-                                >{t("tasks.today")}</button
-                              >
-                              <button type="button" class="due-opt" onclick={() => setItemDue(item, tomorrow)}
-                                >{t("tasks.tomorrow")}</button
-                              >
-                              <button type="button" class="due-opt" onclick={() => setItemDue(item, in3Days)}
-                                >{t("tasks.in3Days")}</button
-                              >
-                              <button type="button" class="due-opt" onclick={() => setItemDue(item, null)}
-                                >{t("tasks.noDue")}</button
-                              >
-                              <div class="my-1 border-t" style="border-color: var(--border)"></div>
-                              <MiniCalendar value={item.due} onselect={(iso) => setItemDue(item, iso)} />
-                            </div>
-                          {/if}
+                        <DueDatePopover
+                          value={item.due}
+                          onselect={(iso) => setItemDue(item, iso)}
+                          triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                          triggerTitle={t("tasks.setDue")}
+                          triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                          triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
+                          showClear={item.due !== null}
+                        />
 
-                          {#if item.kind === "quick"}
+                        {#if item.kind === "quick"}
+                          {#if editingId !== item.id}
                             <button
                               type="button"
                               class="del-btn"
-                              title={t("common.delete")}
-                              onclick={() => removeQuickTask(item.id)}
+                              aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
+                              title={t("tasks.editTask")}
+                              onclick={() => {
+                                editingId = item.id;
+                                editText = item.text;
+                              }}
                             >
-                              <X size={14} />
+                              <Pencil size={14} />
                             </button>
                           {/if}
-                        </div>
+                          <button
+                            type="button"
+                            class="del-btn"
+                            aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
+                            title={t("common.delete")}
+                            onclick={() => removeQuickTask(item.id)}
+                          >
+                            <X size={14} />
+                          </button>
+                        {/if}
+                      </div>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            </section>
+          {:else}
+            {#if sectionData.completed.length === 0}
+              <div class="py-10 text-center text-sm" style="color: var(--fg-dim)">{sectionData.emptyText}</div>
+            {/if}
+          {/each}
+
+          <!-- Collapsible Completed Drawer -->
+          {#if sectionData.completed.length > 0}
+            <div class="mt-2">
+              <div class="flex items-center justify-between px-1 pb-1.5">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1.5 text-xs font-semibold"
+                  style="color: var(--fg-dim)"
+                  aria-expanded={completedOpen}
+                  onclick={() => (completedOpen = !completedOpen)}
+                >
+                  {#if completedOpen}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
+                  <span>{t("tasks.completed", { n: sectionData.completed.length })}</span>
+                </button>
+
+                {#if section.kind === "note" || sectionData.completed.some((x) => x.kind === "quick")}
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 text-xs font-medium hover:underline"
+                    style="color: var(--danger)"
+                    onclick={handleClearCompleted}
+                  >
+                    <Trash2 size={12} />
+                    <span>{t("common.clear")}</span>
+                  </button>
+                {/if}
+              </div>
+
+              {#if completedOpen}
+                <ul class="task-card opacity-75" style="border-color: var(--border); background: var(--bg-list)">
+                  {#each sectionData.completed as item (item.key)}
+                    <li class="task-row">
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={item.done}
+                        aria-label={t("tasks.toggleTask")}
+                        aria-describedby="task-text-{item.key}"
+                        class="check-box checked"
+                        onclick={() => toggleItem(item)}
+                      >
+                        <Check size={12} strokeWidth={3} />
+                      </button>
+                      <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                        <span
+                          id="task-text-{item.key}"
+                          class="np-editor-body min-w-0 flex-1 text-sm leading-snug break-words line-through"
+                          style="color: var(--fg-dim)"
+                        >
+                          {item.text || t("common.untitled")}
+                        </span>
+                        {#if (item.kind === "note" && section.kind !== "note") || item.kind === "quick"}
+                          <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+                            {#if item.kind === "note" && section.kind !== "note"}
+                              <button
+                                type="button"
+                                class="origin-chip max-w-[180px] sm:max-w-[160px] truncate"
+                                title={item.noteTitle}
+                                onclick={() => onopenNote(item.noteId, item.folderId)}
+                              >
+                                {item.noteTitle}
+                              </button>
+                            {/if}
+                            {#if item.kind === "quick"}
+                              <button
+                                type="button"
+                                class="del-btn"
+                                aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
+                                title={t("common.delete")}
+                                onclick={() => removeQuickTask(item.id)}
+                              >
+                                <X size={14} />
+                              </button>
+                            {/if}
+                          </div>
+                        {/if}
                       </div>
                     </li>
                   {/each}
                 </ul>
-              </section>
-            {:else}
-              {#if sectionData.completed.length === 0}
-                <div class="py-10 text-center text-sm" style="color: var(--fg-dim)">{sectionData.emptyText}</div>
               {/if}
-            {/each}
-
-            <!-- Collapsible Completed Drawer -->
-            {#if sectionData.completed.length > 0}
-              <div class="mt-2">
-                <div class="flex items-center justify-between px-1 pb-1.5">
-                  <button
-                    type="button"
-                    class="inline-flex items-center gap-1.5 text-xs font-semibold"
-                    style="color: var(--fg-dim)"
-                    onclick={() => (completedOpen = !completedOpen)}
-                  >
-                    {#if completedOpen}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if}
-                    <span>{t("tasks.completed", { n: sectionData.completed.length })}</span>
-                  </button>
-
-                  {#if section.kind === "note" || sectionData.completed.some((x) => x.kind === "quick")}
-                    <button
-                      type="button"
-                      class="inline-flex items-center gap-1 text-xs font-medium hover:underline"
-                      style="color: var(--danger)"
-                      onclick={handleClearCompleted}
-                    >
-                      <Trash2 size={12} />
-                      <span>{t("common.clear")}</span>
-                    </button>
-                  {/if}
-                </div>
-
-                {#if completedOpen}
-                  <ul class="task-card opacity-75" style="border-color: var(--border); background: var(--bg-list)">
-                    {#each sectionData.completed as item (item.key)}
-                      <li class="task-row">
-                        <button
-                          type="button"
-                          class="check-box checked"
-                          onclick={() => toggleItem(item)}
-                          aria-label={item.text}
-                        >
-                          <Check size={12} strokeWidth={3} />
-                        </button>
-                        <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                          <span class="np-editor-body min-w-0 flex-1 text-sm leading-snug break-words line-through" style="color: var(--fg-dim)">
-                            {item.text || t("common.untitled")}
-                          </span>
-                          {#if (item.kind === "note" && section.kind !== "note") || item.kind === "quick"}
-                            <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
-                              {#if item.kind === "note" && section.kind !== "note"}
-                                <button
-                                  type="button"
-                                  class="origin-chip max-w-[180px] sm:max-w-[160px] truncate"
-                                  title={item.noteTitle}
-                                  onclick={() => onopenNote(item.noteId, item.folderId)}
-                                >
-                                  {item.noteTitle}
-                                </button>
-                              {/if}
-                              {#if item.kind === "quick"}
-                                <button
-                                  type="button"
-                                  class="del-btn"
-                                  title={t("common.delete")}
-                                  onclick={() => removeQuickTask(item.id)}
-                                >
-                                  <X size={14} />
-                                </button>
-                              {/if}
-                            </div>
-                          {/if}
-                        </div>
-                      </li>
-                    {/each}
-                  </ul>
-                {/if}
-              </div>
-            {/if}
+            </div>
           {/if}
-        </div>
+        {/if}
       </div>
-    </main>
-  {/if}
+    </div>
+  </main>
 </div>
 
 <!-- Clear confirmation modal for Note Lists -->
@@ -871,10 +925,63 @@
     padding: 5px;
     border-radius: 6px;
     color: var(--fg-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .icon-btn:hover {
     background: var(--bg-hover);
     color: var(--fg);
+  }
+  .update-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--accent);
+  }
+  .section-strip {
+    scrollbar-width: none;
+  }
+  .section-strip::-webkit-scrollbar {
+    display: none;
+  }
+  .sec-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    flex: none;
+    min-height: 32px;
+    padding: 0.22rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 0.78rem;
+    white-space: nowrap;
+  }
+  .sec-chip:hover {
+    background: var(--bg-hover);
+  }
+  .sec-chip.active {
+    border-color: var(--accent);
+    background: var(--bg-sel);
+    color: var(--sel-fg);
+    font-weight: 500;
+  }
+  .sec-chip.danger {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+    color: var(--danger-soft-fg);
+  }
+  .sec-chip.danger.active {
+    font-weight: 600;
+  }
+  .chip-count {
+    font-size: 0.7rem;
+    opacity: 0.85;
   }
   .sec-item {
     display: flex;
@@ -891,7 +998,7 @@
   .sec-item.active {
     background: var(--bg-sel);
     color: var(--accent-strong);
-    font-weight: 550;
+    font-weight: 500;
   }
   .sec-item.dimmed {
     opacity: 0.52;
@@ -905,13 +1012,12 @@
     font-size: 0.72rem;
     color: var(--fg-dim);
   }
-  .pill-danger {
-    font-size: 0.7rem;
-    font-weight: 600;
-    padding: 0.04rem 0.4rem;
-    border-radius: 999px;
-    background: var(--danger-soft);
-    color: var(--danger);
+  .overdue-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--danger);
+    flex: none;
   }
   .task-card {
     border: 1px solid var(--border);
@@ -928,6 +1034,7 @@
     border-top: 1px solid var(--border);
   }
   .check-box {
+    position: relative;
     width: 18px;
     height: 18px;
     margin-top: 2px;
@@ -944,7 +1051,7 @@
     background: var(--accent);
     border-color: var(--accent);
   }
-  .due-chip {
+  .due-picker-wrap :global(.due-chip) {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
@@ -956,22 +1063,22 @@
     font-size: 0.72rem;
     font-weight: 500;
   }
-  .due-chip:hover {
+  .due-picker-wrap :global(.due-chip:hover) {
     background: var(--bg-hover);
     color: var(--fg);
   }
-  .due-chip.set {
+  .due-picker-wrap :global(.due-chip.set) {
     color: var(--fg);
   }
-  .due-chip.today {
+  .due-picker-wrap :global(.due-chip.today) {
     border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent-strong);
+    background: var(--bg-sel);
+    color: var(--sel-fg);
   }
-  .due-chip.overdue {
+  .due-picker-wrap :global(.due-chip.overdue) {
     border-color: var(--danger);
     background: var(--danger-soft);
-    color: var(--danger);
+    color: var(--danger-soft-fg);
   }
   .origin-chip {
     padding: 0.14rem 0.48rem;
@@ -988,39 +1095,23 @@
     padding: 3px;
     border-radius: 5px;
     color: var(--fg-dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
   }
   .del-btn:hover {
     background: var(--bg-hover);
-    color: var(--danger);
+    color: var(--fg);
   }
-  .due-popover {
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 0;
-    z-index: 40;
-    min-width: 224px;
-    max-width: calc(100vw - 16px);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 0.4rem;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-  }
-  @media (max-width: 639px) {
-    .task-row .due-popover {
-      left: 0;
-      right: auto;
+  @media (pointer: coarse) {
+    .check-box::after {
+      content: "";
+      position: absolute;
+      inset: -10px;
     }
-  }
-  .due-opt {
-    padding: 0.3rem 0.5rem;
-    border-radius: 6px;
-    text-align: left;
-    font-size: 0.78rem;
-  }
-  .due-opt:hover {
-    background: var(--bg-hover);
+    .del-btn {
+      min-width: 34px;
+      min-height: 34px;
+    }
   }
 </style>

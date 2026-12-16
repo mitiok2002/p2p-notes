@@ -201,6 +201,45 @@ dialog.np-dialog.np-dialog-fullscreen {
   padding-bottom: calc(1rem + var(--safe-bottom));
 }
 
+/* native popovers & mobile drawers */
+[popover].np-popover {
+  margin: 0;
+  position: fixed;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  z-index: 60;
+}
+[data-theme="dark"] [popover].np-popover {
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.np-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(10, 16, 16, 0.44);
+  display: flex;
+  overscroll-behavior: contain;
+}
+.np-drawer-panel {
+  height: 100%;
+  width: min(82vw, 310px);
+  max-width: 100vw;
+  background: var(--bg-side);
+  border-right: 1px solid var(--border);
+  box-shadow: 8px 0 28px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+[data-theme="dark"] .np-drawer-panel {
+  box-shadow: 8px 0 32px rgba(0, 0, 0, 0.48);
+}
+
 /* editor */
 .note-editor {
   outline: none;
@@ -741,6 +780,19 @@ dialog.np-dialog.np-dialog-fullscreen {
   grid-template-columns: repeat(7, 1fr);
   gap: 2px;
 }
+.mini-cal-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mini-cal-row {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+[role="gridcell"] > .mini-cal-day {
+  width: 100%;
+}
 .mini-cal-day {
   display: inline-flex;
   align-items: center;
@@ -774,6 +826,24 @@ dialog.np-dialog.np-dialog-fullscreen {
 }
 .mini-cal-day.selected:hover {
   background: var(--accent-strong);
+}
+
+@media (pointer: coarse) {
+  .mini-cal-nav {
+    width: 36px;
+    height: 36px;
+  }
+  .mini-cal-day {
+    height: 36px;
+  }
+  .secret-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .task-due-btn {
+    min-height: 32px;
+    padding: 0.25rem 0.6rem;
+  }
 }
 
 /* printable recovery sheet */

@@ -5,6 +5,7 @@
     ChevronRight,
     FileText,
     Folder as FolderIcon,
+    FolderInput,
     FolderPlus,
     Laptop,
     Lock,
@@ -18,6 +19,7 @@
   import { api, type Folder, type TagCount, type View } from "../lib/api";
   import { confirmAction } from "../lib/confirm.svelte";
   import { t } from "../lib/i18n";
+  import ModalDialog from "./ModalDialog.svelte";
 
   let {
     folders,
@@ -28,11 +30,13 @@
     view,
     activeTag = null,
     narrow,
+    drawer = false,
     vaultOpen = false,
     hasUpdate = false,
     onselect,
     onselectTag,
     onopenSettings,
+    oncloseDrawer,
     onerror,
     onchanged,
   }: {
@@ -44,11 +48,13 @@
     view: View;
     activeTag?: string | null;
     narrow: boolean;
+    drawer?: boolean;
     vaultOpen?: boolean;
     hasUpdate?: boolean;
     onselect: (v: View) => void;
     onselectTag: (tag: string | null) => void;
     onopenSettings: () => void;
+    oncloseDrawer?: () => void;
     onerror: (e: unknown) => void;
     onchanged: () => void;
   } = $props();
@@ -61,6 +67,7 @@
   let collapsed = $state<Record<string, boolean>>({});
   let draggingId = $state<string | null>(null);
   let dropTarget = $state<string | null>(null);
+  let movingFolder = $state<Folder | null>(null);
 
   const active = (v: View) =>
     v.kind === view.kind && (v.kind !== "folder" || (view.kind === "folder" && view.id === v.id));
@@ -116,6 +123,7 @@
       const id = await api.createFolder(name, parentId);
       onchanged();
       onselect({ kind: "folder", id });
+      if (drawer) oncloseDrawer?.();
     } catch (e) {
       onerror(e);
     }
@@ -157,6 +165,21 @@
     }
   }
 
+  function folderPath(target: Folder): string {
+    const byId = new Map(folders.map((f) => [f.id, f]));
+    const parts = [target.name];
+    const seen = new Set<string>([target.id]);
+    let cur = target;
+    while (cur.parent_id && !seen.has(cur.parent_id)) {
+      const parent = byId.get(cur.parent_id);
+      if (!parent) break;
+      seen.add(parent.id);
+      parts.unshift(parent.name);
+      cur = parent;
+    }
+    return parts.join(" / ");
+  }
+
   const focus = (el: HTMLInputElement) => el.focus();
 </script>
 
@@ -165,6 +188,7 @@
     class="my-0.5 rounded border px-2 py-1 text-sm outline-none"
     style="margin-left: {0.5 + depth * 0.85}rem; margin-right: 0.5rem; border-color: var(--accent); background: var(--bg)"
     placeholder={t("sidebar.folderPlaceholder")}
+    aria-label={t("sidebar.folderPlaceholder")}
     bind:value={newName}
     use:focus
     onblur={addFolder}
@@ -186,6 +210,7 @@
       <input
         class="my-0.5 rounded border px-2 py-1 text-sm outline-none"
         style="margin-left: {0.5 + depth * 0.85}rem; margin-right: 0.5rem; border-color: var(--accent); background: var(--bg)"
+        aria-label={t("sidebar.rename")}
         bind:value={editName}
         use:focus
         onblur={() => rename(f)}
@@ -197,8 +222,10 @@
     {:else}
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
-        class="group relative"
+        class="group folder-row relative flex items-center"
+        class:active={active({ kind: "folder", id: f.id })}
         class:drop-over={dropTarget === f.id}
+        style="padding-left: {0.45 + depth * 0.85}rem"
         draggable="true"
         ondragstart={(e) => {
           draggingId = f.id;
@@ -225,42 +252,58 @@
           if (src) moveToParent(src, f.id);
         }}
       >
+        {#if kids.length > 0}
+          <button
+            type="button"
+            class="chevron"
+            aria-expanded={isOpen}
+            aria-label={isOpen ? t("sidebar.collapseFolder") : t("sidebar.expandFolder")}
+            title={isOpen ? t("sidebar.collapseFolder") : t("sidebar.expandFolder")}
+            onclick={(e) => toggleCollapse(f.id, e)}
+          >
+            {#if isOpen}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
+          </button>
+        {:else}
+          <span class="chevron-spacer" aria-hidden="true"></span>
+        {/if}
         <button
-          class="item w-[calc(100%-1rem)]"
-          style="padding-left: {0.45 + depth * 0.85}rem"
-          class:active={active({ kind: "folder", id: f.id })}
-          onclick={() => onselect({ kind: "folder", id: f.id })}
+          type="button"
+          class="item-main"
+          aria-current={active({ kind: "folder", id: f.id }) ? "page" : undefined}
+          onclick={() => {
+            onselect({ kind: "folder", id: f.id });
+            if (drawer) oncloseDrawer?.();
+          }}
           ondblclick={() => {
             editing = f.id;
             editName = f.name;
           }}
         >
-          {#if kids.length > 0}
-            <span
-              class="chevron"
-              role="button"
-              tabindex="-1"
-              onclick={(e) => toggleCollapse(f.id, e)}
-              onkeydown={(e) => {
-                if (e.key === "Enter" || e.key === " ") toggleCollapse(f.id, e as unknown as MouseEvent);
-              }}
-            >
-              {#if isOpen}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
-            </span>
-          {:else}
-            <span class="chevron-spacer"></span>
-          {/if}
           <FolderIcon size={15} class="shrink-0" style="color: var(--accent-strong)" />
-          <span class="truncate pr-14">{f.name}</span>
+          <span class="truncate">{f.name}</span>
         </button>
-        <div class="actions absolute top-1/2 right-2.5 flex -translate-y-1/2 gap-0.5">
+        <div class="actions">
           <button
+            type="button"
             class="icon"
+            aria-label={t("sidebar.newSubfolder")}
             title={t("sidebar.newSubfolder")}
             onclick={(e) => startAdding(f.id, e)}><Plus size={13} /></button
           >
           <button
+            type="button"
             class="icon"
+            aria-label={t("sidebar.moveFolder")}
+            title={t("sidebar.moveFolder")}
+            onclick={(e) => {
+              e.stopPropagation();
+              movingFolder = f;
+            }}><FolderInput size={12} /></button
+          >
+          <button
+            type="button"
+            class="icon"
+            aria-label={t("sidebar.rename")}
             title={t("sidebar.rename")}
             onclick={(e) => {
               e.stopPropagation();
@@ -269,7 +312,9 @@
             }}><Pencil size={12} /></button
           >
           <button
+            type="button"
             class="icon"
+            aria-label={t("sidebar.deleteFolder")}
             title={t("sidebar.deleteFolder")}
             onclick={(e) => {
               e.stopPropagation();
@@ -290,37 +335,71 @@
 {/snippet}
 
 <nav
-  class="safe-top flex h-full flex-col overflow-y-auto border-r text-sm select-none {narrow ? 'w-full' : 'w-60 shrink-0'}"
+  aria-label={drawer ? t("nav.folders") : t("app.name")}
+  class="safe-top flex h-full flex-col overflow-y-auto border-r text-sm select-none {narrow || drawer ? 'w-full' : 'w-60 shrink-0'}"
   style="background: var(--bg-side); border-color: var(--border)"
 >
-  <div class="px-4 pt-4 pb-2 text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">
-    {t("app.name")}
-  </div>
+  <header
+    class="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-4"
+    style="border-color: var(--border)"
+  >
+    <span class="truncate text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">
+      {drawer ? t("nav.folders") : t("app.name")}
+    </span>
+    {#if drawer}
+      <button
+        type="button"
+        class="icon"
+        aria-label={t("common.close")}
+        title={t("common.close")}
+        onclick={() => oncloseDrawer?.()}
+      >
+        <X size={17} />
+      </button>
+    {/if}
+  </header>
 
   <button
-    class="item"
+    type="button"
+    class="item mt-1.5"
     class:active={active({ kind: "all" }) && !activeTag}
+    aria-current={active({ kind: "all" }) && !activeTag ? "page" : undefined}
     onclick={() => {
       onselectTag(null);
       onselect({ kind: "all" });
+      if (drawer) oncloseDrawer?.();
     }}
   >
     <FileText size={16} />
     <span class="flex-1 truncate">{t("sidebar.allNotes")}</span>
   </button>
 
-  <button class="item" class:active={active({ kind: "tasks" })} onclick={() => onselect({ kind: "tasks" })}>
-    <CheckSquare size={16} />
-    <span class="flex-1 truncate">{t("sidebar.tasks")}</span>
-    {#if openTasksCount > 0}
-      <span class="badge">{openTasksCount}</span>
-    {/if}
-  </button>
+  {#if !drawer}
+    <button
+      type="button"
+      class="item"
+      class:active={active({ kind: "tasks" })}
+      aria-current={active({ kind: "tasks" }) ? "page" : undefined}
+      onclick={() => onselect({ kind: "tasks" })}
+    >
+      <CheckSquare size={16} />
+      <span class="flex-1 truncate">{t("sidebar.tasks")}</span>
+      {#if openTasksCount > 0}
+        <span class="badge tabular-nums">{openTasksCount}</span>
+      {/if}
+    </button>
 
-  <button class="item" class:active={active({ kind: "vault" })} onclick={() => onselect({ kind: "vault" })}>
-    {#if vaultOpen}<LockOpen size={16} />{:else}<Lock size={16} />{/if}
-    <span class="flex-1 truncate">{t("sidebar.vault")}</span>
-  </button>
+    <button
+      type="button"
+      class="item"
+      class:active={active({ kind: "vault" })}
+      aria-current={active({ kind: "vault" }) ? "page" : undefined}
+      onclick={() => onselect({ kind: "vault" })}
+    >
+      {#if vaultOpen}<LockOpen size={16} />{:else}<Lock size={16} />{/if}
+      <span class="flex-1 truncate">{t("sidebar.vault")}</span>
+    </button>
+  {/if}
 
   <!-- Folders header (also drop target for moving folder back to root) -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -345,7 +424,13 @@
     }}
   >
     <span class="text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">{t("sidebar.folders")}</span>
-    <button class="icon" title={t("sidebar.newFolder")} onclick={() => startAdding("")}><FolderPlus size={15} /></button>
+    <button
+      type="button"
+      class="icon"
+      aria-label={t("sidebar.newFolder")}
+      title={t("sidebar.newFolder")}
+      onclick={() => startAdding("")}><FolderPlus size={15} /></button
+    >
   </div>
 
   {@render folderBranch("", 0)}
@@ -353,19 +438,21 @@
     {@render folderInput(0)}
   {/if}
 
-  {#if tags.length > 0}
+  {#if !drawer && tags.length > 0}
     <div class="mt-4 px-4 pb-1.5">
       <span class="text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">{t("sidebar.tags")}</span>
     </div>
     <div class="flex flex-wrap gap-1.5 px-3 pb-2">
       {#each tags as tg (tg.tag)}
         <button
+          type="button"
           class="tag-pill"
           class:active={activeTag === tg.tag}
+          aria-pressed={activeTag === tg.tag}
           onclick={() => onselectTag(activeTag === tg.tag ? null : tg.tag)}
         >
           <span>#{tg.tag}</span>
-          <span class="tag-count">{tg.count}</span>
+          <span class="tag-count tabular-nums">{tg.count}</span>
         </button>
       {/each}
     </div>
@@ -374,38 +461,109 @@
   <div class="flex-1"></div>
 
   <div class="safe-bottom border-t pt-1.5" style="border-color: var(--border)">
-    <button class="item w-[calc(100%-1rem)]" class:active={active({ kind: "trash" })} onclick={() => onselect({ kind: "trash" })}>
-      <Trash2 size={16} /> {t("sidebar.trash")}
-    </button>
     <button
+      type="button"
       class="item w-[calc(100%-1rem)]"
-      class:active={active({ kind: "devices" })}
-      onclick={() => onselect({ kind: "devices" })}
+      class:active={active({ kind: "trash" })}
+      aria-current={active({ kind: "trash" }) ? "page" : undefined}
+      onclick={() => {
+        onselect({ kind: "trash" });
+        if (drawer) oncloseDrawer?.();
+      }}
     >
-      <Laptop size={16} />
-      <span class="flex-1 truncate">{t("sidebar.devices")}</span>
-      {#if pairedDevicesCount > 0}
-        <span class="badge inline-flex items-center gap-1">
-          {#if onlineDevicesCount > 0}
-            <span class="online-dot"></span>
-          {/if}
-          {pairedDevicesCount}
-        </span>
-      {/if}
+      <Trash2 size={16} />
+      <span class="flex-1 truncate">{t("sidebar.trash")}</span>
     </button>
-    <button class="item w-[calc(100%-1rem)]" onclick={onopenSettings}>
-      <Settings size={16} />
-      <span class="flex-1 truncate">{t("sidebar.settings")}</span>
-      {#if hasUpdate}
-        <span
-          class="shrink-0"
-          style="width: 7px; height: 7px; border-radius: 9999px; background: var(--accent)"
-          aria-hidden="true"
-        ></span>
-      {/if}
-    </button>
+    {#if !drawer}
+      <button
+        type="button"
+        class="item w-[calc(100%-1rem)]"
+        class:active={active({ kind: "devices" })}
+        aria-current={active({ kind: "devices" }) ? "page" : undefined}
+        onclick={() => onselect({ kind: "devices" })}
+      >
+        <Laptop size={16} />
+        <span class="flex-1 truncate">{t("sidebar.devices")}</span>
+        {#if pairedDevicesCount > 0}
+          <span class="badge inline-flex items-center gap-1 tabular-nums">
+            {#if onlineDevicesCount > 0}
+              <span class="online-dot"></span>
+            {/if}
+            {pairedDevicesCount}
+          </span>
+        {/if}
+      </button>
+      <button type="button" class="item w-[calc(100%-1rem)]" onclick={onopenSettings}>
+        <Settings size={16} />
+        <span class="flex-1 truncate">{t("sidebar.settings")}</span>
+        {#if hasUpdate}
+          <span
+            class="shrink-0"
+            style="width: 7px; height: 7px; border-radius: 9999px; background: var(--accent)"
+            aria-hidden="true"
+          ></span>
+        {/if}
+      </button>
+    {/if}
   </div>
 </nav>
+
+<ModalDialog
+  open={Boolean(movingFolder)}
+  onclose={() => (movingFolder = null)}
+  titleId="move-folder-title"
+>
+  {#if movingFolder}
+    {@const src = movingFolder}
+    {@const candidates = folders.filter((cand) => !isDescendant(cand.id, src.id))}
+    <div class="flex flex-col gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <h2 id="move-folder-title" class="truncate text-base font-semibold">
+          {t("sidebar.moveFolder")}: {src.name}
+        </h2>
+        <button
+          type="button"
+          class="icon"
+          aria-label={t("common.close")}
+          title={t("common.close")}
+          onclick={() => (movingFolder = null)}
+        >
+          <X size={16} />
+        </button>
+      </div>
+      <div class="flex max-h-72 flex-col gap-1 overflow-y-auto">
+        <button
+          type="button"
+          class="move-target"
+          class:current={(src.parent_id || "") === ""}
+          disabled={(src.parent_id || "") === ""}
+          onclick={() => {
+            movingFolder = null;
+            moveToParent(src.id, "");
+          }}
+        >
+          <FolderIcon size={15} class="shrink-0" style="color: var(--fg-dim)" />
+          <span class="truncate">{t("sidebar.moveToRoot")}</span>
+        </button>
+        {#each candidates as cand (cand.id)}
+          <button
+            type="button"
+            class="move-target"
+            class:current={(src.parent_id || "") === cand.id}
+            disabled={(src.parent_id || "") === cand.id}
+            onclick={() => {
+              movingFolder = null;
+              moveToParent(src.id, cand.id);
+            }}
+          >
+            <FolderIcon size={15} class="shrink-0" style="color: var(--accent-strong)" />
+            <span class="truncate">{folderPath(cand)}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
+</ModalDialog>
 
 <style>
   .item {
@@ -424,7 +582,33 @@
   .item.active {
     background: var(--bg-sel);
     color: var(--accent-strong);
-    font-weight: 550;
+    font-weight: 500;
+  }
+  .folder-row {
+    margin: 1px 0.5rem;
+    padding-top: 0.15rem;
+    padding-bottom: 0.15rem;
+    padding-right: 0.35rem;
+    border-radius: 7px;
+    min-height: 2.05rem;
+    gap: 0.25rem;
+  }
+  .folder-row:hover {
+    background: var(--bg-hover);
+  }
+  .folder-row.active {
+    background: var(--bg-sel);
+    color: var(--accent-strong);
+    font-weight: 500;
+  }
+  .item-main {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1 1 0%;
+    min-width: 0;
+    padding: 0.22rem 0.15rem;
+    text-align: left;
   }
   .badge {
     font-size: 0.7rem;
@@ -445,19 +629,24 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 14px;
-    height: 14px;
+    width: 18px;
+    height: 22px;
+    border-radius: 4px;
     color: var(--fg-dim);
     flex: none;
   }
   .chevron:hover {
+    background: var(--bg-hover);
     color: var(--fg);
   }
   .chevron-spacer {
-    width: 14px;
+    width: 18px;
     flex: none;
   }
   .icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 3px;
     border-radius: 4px;
     color: var(--fg-dim);
@@ -467,14 +656,35 @@
     color: var(--fg);
   }
   .actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
     opacity: 0;
+    width: 0;
+    overflow: hidden;
+    pointer-events: none;
   }
-  .group:hover .actions {
+  .group:hover .actions,
+  .group:focus-within .actions {
     opacity: 1;
+    width: auto;
+    overflow: visible;
+    pointer-events: auto;
+    margin-left: 0.2rem;
   }
   @media (hover: none) {
     .actions {
       opacity: 1;
+      width: auto;
+      overflow: visible;
+      pointer-events: auto;
+      margin-left: 0.2rem;
+    }
+    .icon,
+    .chevron {
+      min-width: 28px;
+      min-height: 28px;
     }
   }
   .drop-over {
@@ -500,10 +710,29 @@
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--accent-strong);
-    font-weight: 550;
+    font-weight: 500;
   }
   .tag-count {
     font-size: 0.68rem;
     color: var(--fg-dim);
+  }
+  .move-target {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.5rem 0.65rem;
+    border-radius: 8px;
+    text-align: left;
+    font-size: 0.875rem;
+    color: var(--fg);
+  }
+  .move-target:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .move-target.current,
+  .move-target:disabled {
+    opacity: 0.5;
+    background: var(--bg-sel);
   }
 </style>

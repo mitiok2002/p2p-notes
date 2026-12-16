@@ -445,7 +445,7 @@ mockIPC((cmd, args: any) => {
     }
 
     case "list_quick_tasks":
-      return [...quickTasks].sort((a, b) => b.created_at - a.created_at);
+      return quickTasks.toSorted((a, b) => b.created_at - a.created_at);
 
     case "create_quick_task": {
       const id = crypto.randomUUID();

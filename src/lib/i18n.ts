@@ -40,6 +40,18 @@ const ru = {
   "sidebar.trash": "Корзина",
   "sidebar.devices": "Устройства",
   "sidebar.settings": "Настройки",
+  "sidebar.moveFolder": "Переместить папку",
+  "sidebar.moveToRoot": "В корень (верхний уровень)",
+  "sidebar.expandFolder": "Развернуть папку",
+  "sidebar.collapseFolder": "Свернуть папку",
+
+  // Navigation
+  "nav.notes": "Заметки",
+  "nav.folders": "Папки",
+  "nav.allTags": "Все",
+  "nav.newNote": "Новая заметка",
+  "nav.newVaultNote": "В сейф",
+  "nav.moreActions": "Действия",
 
   // NoteList
   "list.vaultTrash": "Корзина сейфа",
@@ -139,6 +151,8 @@ const ru = {
   "editor.taskDueCycle": "Изменить срок",
   "editor.taskDueAdd": "Задать срок",
   "editor.dueNone": "Без даты",
+  "editor.taskCheckbox": "Чекбокс задачи: {text}",
+  "editor.taskCheckboxEmpty": "Чекбокс пустой задачи",
 
   // TasksView
   "tasks.title": "Задачи",
@@ -166,6 +180,8 @@ const ru = {
   "tasks.clearNoteConfirm": "Удалить выполненные пункты ({n}) из заметки «{title}»?",
   "tasks.clearMixedConfirm": "Быстрые задачи удалятся сразу, а {n} выполненных пунктов из заметок будут удалены из самих заметок. Продолжить?",
   "tasks.setDue": "Срок",
+  "tasks.editTask": "Изменить задачу",
+  "tasks.toggleTask": "Отметить задачу",
 
   // SettingsModal
   "settings.title": "Настройки",
@@ -386,6 +402,18 @@ const en: Record<I18nKey, string> = {
   "sidebar.trash": "Trash",
   "sidebar.devices": "Devices",
   "sidebar.settings": "Settings",
+  "sidebar.moveFolder": "Move folder",
+  "sidebar.moveToRoot": "Top level (root)",
+  "sidebar.expandFolder": "Expand folder",
+  "sidebar.collapseFolder": "Collapse folder",
+
+  // Navigation
+  "nav.notes": "Notes",
+  "nav.folders": "Folders",
+  "nav.allTags": "All",
+  "nav.newNote": "New note",
+  "nav.newVaultNote": "New secret",
+  "nav.moreActions": "Actions",
 
   // NoteList
   "list.vaultTrash": "Vault Trash",
@@ -485,6 +513,8 @@ const en: Record<I18nKey, string> = {
   "editor.taskDueCycle": "Change due date",
   "editor.taskDueAdd": "Set due date",
   "editor.dueNone": "No date",
+  "editor.taskCheckbox": "Task checkbox: {text}",
+  "editor.taskCheckboxEmpty": "Empty task checkbox",
 
   // TasksView
   "tasks.title": "Tasks",
@@ -512,6 +542,8 @@ const en: Record<I18nKey, string> = {
   "tasks.clearNoteConfirm": "Remove {n} completed items from “{title}”?",
   "tasks.clearMixedConfirm": "Quick tasks will be cleared immediately, and {n} completed note items will be removed from their notes. Continue?",
   "tasks.setDue": "Due",
+  "tasks.editTask": "Edit task",
+  "tasks.toggleTask": "Toggle task",
 
   // SettingsModal
   "settings.title": "Settings",
