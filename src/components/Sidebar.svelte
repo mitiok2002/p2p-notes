@@ -112,6 +112,19 @@
     }
   }
 
+  function runMenuAction(action: (f: Folder) => void) {
+    const target = menuFolder;
+    closeFolderMenu();
+    if (target) action(target);
+  }
+
+  function selectMoveTarget(targetParentId: string) {
+    const src = movingFolder;
+    if (!src) return;
+    movingFolder = null;
+    void moveToParent(src.id, targetParentId);
+  }
+
   async function openFolderMenu(f: Folder, rawX: number, rawY: number) {
     if (!menuEl) return;
     if (menuEl.matches(":popover-open")) {
@@ -217,7 +230,7 @@
   }
 
   async function moveToParent(id: string, targetParentId: string) {
-    if (!id || id === targetParentId || isDescendant(targetParentId, id)) return;
+    if (!id || id === targetParentId || (targetParentId && isDescendant(targetParentId, id))) return;
     const current = folders.find((f) => f.id === id);
     if (current && (current.parent_id || "") === targetParentId) return;
     try {
@@ -641,10 +654,7 @@
       type="button"
       role="menuitem"
       class="ctx-item"
-      onclick={() => {
-        closeFolderMenu();
-        startAdding(f.id);
-      }}
+      onclick={() => runMenuAction((target) => startAdding(target.id))}
     >
       <Plus size={15} />
       <span>{t("sidebar.newSubfolder")}</span>
@@ -653,10 +663,10 @@
       type="button"
       role="menuitem"
       class="ctx-item"
-      onclick={() => {
-        closeFolderMenu();
-        movingFolder = f;
-      }}
+      onclick={() =>
+        runMenuAction((target) => {
+          movingFolder = target;
+        })}
     >
       <FolderInput size={15} />
       <span>{t("sidebar.moveFolder")}</span>
@@ -665,11 +675,11 @@
       type="button"
       role="menuitem"
       class="ctx-item"
-      onclick={() => {
-        closeFolderMenu();
-        editing = f.id;
-        editName = f.name;
-      }}
+      onclick={() =>
+        runMenuAction((target) => {
+          editing = target.id;
+          editName = target.name;
+        })}
     >
       <Pencil size={15} />
       <span>{t("sidebar.rename")}</span>
@@ -680,10 +690,10 @@
       role="menuitem"
       class="ctx-item"
       style="color: var(--danger)"
-      onclick={() => {
-        closeFolderMenu();
-        void remove(f);
-      }}
+      onclick={() =>
+        runMenuAction((target) => {
+          void remove(target);
+        })}
     >
       <Trash2 size={15} />
       <span>{t("sidebar.deleteFolder")}</span>
@@ -720,10 +730,7 @@
           class="move-target"
           class:current={(src.parent_id || "") === ""}
           disabled={(src.parent_id || "") === ""}
-          onclick={() => {
-            movingFolder = null;
-            moveToParent(src.id, "");
-          }}
+          onclick={() => selectMoveTarget("")}
         >
           <FolderIcon size={15} class="shrink-0" style="color: var(--fg-dim)" />
           <span class="truncate">{t("sidebar.moveToRoot")}</span>
@@ -734,10 +741,7 @@
             class="move-target"
             class:current={(src.parent_id || "") === cand.id}
             disabled={(src.parent_id || "") === cand.id}
-            onclick={() => {
-              movingFolder = null;
-              moveToParent(src.id, cand.id);
-            }}
+            onclick={() => selectMoveTarget(cand.id)}
           >
             <FolderIcon size={15} class="shrink-0" style="color: var(--accent-strong)" />
             <span class="truncate">{folderPath(cand)}</span>
