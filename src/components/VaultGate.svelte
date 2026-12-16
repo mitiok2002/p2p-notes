@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { ChevronLeft, Download, Fingerprint, KeyRound, Lock, Printer, QrCode, ShieldCheck } from "@lucide/svelte";
   import { api, errorText, passwordScore, type BioStatus, type PickedFile, type VaultStatus } from "../lib/api";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { t } from "../lib/i18n";
   import { printRecoverySheet, saveRecoverySheet } from "../lib/recoverySheet";
 
@@ -78,7 +79,7 @@
   const create = () =>
     run(async () => {
       if (password !== confirm2) throw t("vault.pwMismatch");
-      if (score < 2 && !window.confirm(t("vault.weakConfirm"))) return;
+      if (score < 2 && !(await confirmAction({ message: t("vault.weakConfirm"), confirmLabel: t("common.confirm") }))) return;
       hold(true);
       let w: string;
       try {

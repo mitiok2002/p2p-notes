@@ -49,7 +49,9 @@
     type LinkEditInfo,
     type NoteSession,
   } from "../lib/editor";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { t } from "../lib/i18n";
+  import ModalDialog from "./ModalDialog.svelte";
 
   let {
     id,
@@ -475,9 +477,14 @@
         <RotateCcw size={16} /> <span class="ml-1">{t("editor.restore")}</span>
       </button>
       <button
-        class="tb text-sm text-red-500"
+        class="tb text-sm"
+        style="color: var(--danger)"
         title={t("editor.purge")}
-        onclick={() => confirm(t("editor.purgeConfirm")) && run(() => ops.purge(id), true)}
+        onclick={async () => {
+          if (await confirmAction({ message: t("editor.purgeConfirm"), confirmLabel: t("editor.purge"), danger: true })) {
+            run(() => ops.purge(id), true);
+          }
+        }}
       >
         <Trash2 size={16} />
       </button>
@@ -675,29 +682,23 @@
 
 <!-- Link Popover Modal -->
 {#if linkPopover}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) linkPopover = null;
-    }}
-    onkeydown={(e) => {
-      if (e.key === "Escape") linkPopover = null;
-    }}
-  >
+  <ModalDialog open={true} onclose={() => (linkPopover = null)} titleId="link-modal-title">
     <form
-      class="w-full max-w-sm rounded-xl border p-4 shadow-xl"
-      style="background: var(--bg-elevated); border-color: var(--border)"
       onsubmit={(e) => {
         e.preventDefault();
         applyLink();
       }}
     >
       <div class="mb-3 flex items-center justify-between">
-        <h3 class="text-sm font-semibold">{t("editor.linkTitle")}</h3>
-        <button type="button" class="tb" onclick={() => (linkPopover = null)}><X size={15} /></button>
+        <h3 id="link-modal-title" class="text-sm font-semibold">{t("editor.linkTitle")}</h3>
+        <button
+          type="button"
+          class="tb"
+          aria-label={t("common.close")}
+          onclick={() => (linkPopover = null)}
+        >
+          <X size={15} />
+        </button>
       </div>
       <div class="flex flex-col gap-2.5 text-sm">
         <label class="flex flex-col gap-1">
@@ -734,8 +735,8 @@
         {#if linkPopover.hasMark}
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium text-red-500"
-            style="border-color: var(--border)"
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
+            style="border-color: var(--border); color: var(--danger)"
             onclick={removeLink}
           >
             <Unlink size={13} />
@@ -759,92 +760,82 @@
         </button>
       </div>
     </form>
-  </div>
+  </ModalDialog>
 {/if}
 
 <!-- Move to Vault Modal -->
 {#if vaultModalOpen}
   {@const st = vaultStatusLive ?? vaultStatus}
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) vaultModalOpen = false;
-    }}
-    onkeydown={(e) => {
-      if (e.key === "Escape") vaultModalOpen = false;
-    }}
-  >
-    <div
-      class="w-full max-w-sm rounded-xl border p-4 shadow-xl"
-      style="background: var(--bg-elevated); border-color: var(--border)"
-    >
-      <div class="mb-2 flex items-center gap-2">
-        <Lock size={17} style="color: var(--accent-strong)" />
-        <h3 class="text-sm font-semibold">{t("editor.moveToVaultTitle")}</h3>
-      </div>
-
-      {#if !st?.exists}
-        <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedCreate")}</p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border px-3 py-1.5 text-xs"
-            style="border-color: var(--border)"
-            onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
-          >
-          <button
-            type="button"
-            class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-            style="background: var(--accent); color: var(--accent-fg)"
-            onclick={() => {
-              vaultModalOpen = false;
-              onopenVault?.();
-            }}>{t("editor.moveToVaultOpenVault")}</button
-          >
-        </div>
-      {:else if !st.unlocked}
-        <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedUnlock")}</p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border px-3 py-1.5 text-xs"
-            style="border-color: var(--border)"
-            onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
-          >
-          <button
-            type="button"
-            class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-            style="background: var(--accent); color: var(--accent-fg)"
-            onclick={() => {
-              vaultModalOpen = false;
-              onopenVault?.();
-            }}>{t("editor.moveToVaultOpenVault")}</button
-          >
-        </div>
-      {:else}
-        <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultDesc")}</p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="rounded-lg border px-3 py-1.5 text-xs"
-            style="border-color: var(--border)"
-            disabled={movingToVault}
-            onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
-          >
-          <button
-            type="button"
-            class="rounded-lg px-3 py-1.5 text-xs font-semibold"
-            style="background: var(--accent); color: var(--accent-fg)"
-            disabled={movingToVault}
-            onclick={confirmMoveToVault}>{t("editor.moveToVaultConfirm")}</button
-          >
-        </div>
-      {/if}
+  <ModalDialog open={true} onclose={() => (vaultModalOpen = false)} titleId="vault-move-modal-title">
+    <div class="mb-2 flex items-center gap-2">
+      <Lock size={17} style="color: var(--accent-strong)" />
+      <h3 id="vault-move-modal-title" class="text-sm font-semibold">{t("editor.moveToVaultTitle")}</h3>
     </div>
-  </div>
+
+    {#if !st?.exists}
+      <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedCreate")}</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs"
+          style="border-color: var(--border)"
+          autofocus
+          onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
+        >
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold"
+          style="background: var(--accent); color: var(--accent-fg)"
+          onclick={() => {
+            vaultModalOpen = false;
+            onopenVault?.();
+          }}>{t("editor.moveToVaultOpenVault")}</button
+        >
+      </div>
+    {:else if !st.unlocked}
+      <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultNeedUnlock")}</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs"
+          style="border-color: var(--border)"
+          autofocus
+          onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
+        >
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold"
+          style="background: var(--accent); color: var(--accent-fg)"
+          onclick={() => {
+            vaultModalOpen = false;
+            onopenVault?.();
+          }}>{t("editor.moveToVaultOpenVault")}</button
+        >
+      </div>
+    {:else}
+      <p class="text-sm" style="color: var(--fg-dim)">{t("editor.moveToVaultDesc")}</p>
+      <div class="mt-4 flex justify-end gap-2">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button
+          type="button"
+          class="rounded-lg border px-3 py-1.5 text-xs"
+          style="border-color: var(--border)"
+          autofocus
+          disabled={movingToVault}
+          onclick={() => (vaultModalOpen = false)}>{t("common.cancel")}</button
+        >
+        <button
+          type="button"
+          class="rounded-lg px-3 py-1.5 text-xs font-semibold"
+          style="background: var(--accent); color: var(--accent-fg)"
+          disabled={movingToVault}
+          onclick={confirmMoveToVault}>{t("editor.moveToVaultConfirm")}</button
+        >
+      </div>
+    {/if}
+  </ModalDialog>
 {/if}
 
 <style>

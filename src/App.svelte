@@ -25,6 +25,7 @@
   import VaultGate from "./components/VaultGate.svelte";
   import VaultSettings from "./components/VaultSettings.svelte";
   import SettingsModal from "./components/SettingsModal.svelte";
+  import ConfirmDialog from "./components/ConfirmDialog.svelte";
 
   initPrefs();
 
@@ -37,10 +38,12 @@
   let query = $state("");
   let selected = $state<string | null>(null);
   let error = $state<string | null>(null);
+  let errorTimer: ReturnType<typeof setTimeout> | undefined;
+  let didAutoSelect = false;
   // mobile navigation: which single pane is visible
   let pane = $state<"sidebar" | "list" | "editor">("list");
-  let width = $state(window.innerWidth);
-  const narrow = $derived(width < 760);
+  const narrowQuery = window.matchMedia("(max-width: 759px)");
+  let narrow = $state(narrowQuery.matches);
 
   // remote changes for the open note
   let remote = $state<{ id: string; data: string; n: number } | null>(null);
@@ -61,11 +64,18 @@
   const gateShown = $derived(inVault && (!vault?.unlocked || gateHold));
   let toastText = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let manualVaultLock = false;
 
   const showError = (e: unknown) => {
     error = errorText(e);
-    setTimeout(() => (error = null), 6000);
+    clearTimeout(errorTimer);
+    errorTimer = setTimeout(() => (error = null), 6000);
   };
+
+  function dismissError() {
+    clearTimeout(errorTimer);
+    error = null;
+  }
 
   async function refreshNotes() {
     try {
@@ -77,6 +87,12 @@
         notes = [];
       } else {
         notes = await api.listNotes(folder, q, view.kind === "trash", true, activeTag);
+        if (!didAutoSelect) {
+          didAutoSelect = true;
+          if (!narrow && view.kind === "all" && selected === null && notes.length > 0) {
+            selected = notes[0].id;
+          }
+        }
       }
     } catch (e) {
       showError(e);
@@ -159,7 +175,15 @@
   }
 
   function vaultLocked() {
-    if (view.kind === "vault") {
+    if (manualVaultLock) {
+      manualVaultLock = false;
+      view = { kind: "all" };
+      selected = null;
+      vaultSettings = false;
+      vaultTrash = false;
+      pane = "list";
+      window.dispatchEvent(new CustomEvent("notes-toast", { detail: t("vault.lockedToast") }));
+    } else if (view.kind === "vault") {
       selected = null;
       vaultSettings = false;
       if (narrow) pane = "editor";
@@ -180,10 +204,10 @@
   }
 
   onMount(() => {
-    initPrefs();
     const stopUpdater = initUpdater();
-    const onResize = () => (width = window.innerWidth);
-    window.addEventListener("resize", onResize);
+    narrow = narrowQuery.matches;
+    const onNarrowChange = (e: MediaQueryListEvent) => (narrow = e.matches);
+    narrowQuery.addEventListener("change", onNarrowChange);
     const onPop = () => {
       if (!backEntry) return;
       backEntry = false;
@@ -197,6 +221,10 @@
       toastTimer = setTimeout(() => (toastText = null), 3500);
     };
     window.addEventListener("notes-toast", onToast);
+    const onErrorEvent = (e: Event) => {
+      showError((e as CustomEvent<unknown>).detail);
+    };
+    window.addEventListener("notes-error", onErrorEvent);
     api.info().then((i) => (info = i), showError);
     refreshVault();
     refreshFolders();
@@ -240,10 +268,11 @@
     return () => {
       stopUpdater();
       clearInterval(devicesTimer);
-      window.removeEventListener("resize", onResize);
+      narrowQuery.removeEventListener("change", onNarrowChange);
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("notes-toast", onToast);
+      window.removeEventListener("notes-error", onErrorEvent);
       un.then((f) => f());
     };
   });
@@ -453,7 +482,16 @@
         trash={view.kind === "trash" || (inVault && vaultTrash)}
         vault={inVault
           ? {
-              onlock: () => api.vaultLock(),
+              onlock: async () => {
+                manualVaultLock = true;
+                try {
+                  await api.vaultLock();
+                  if (manualVaultLock) vaultLocked();
+                } catch (e) {
+                  manualVaultLock = false;
+                  showError(e);
+                }
+              },
               onsettings: openVaultSettings,
               ontrash: () => {
                 vaultTrash = !vaultTrash;
@@ -537,15 +575,17 @@
 </div>
 
 {#if settingsOpen}
-  <SettingsModal appVersion={info?.version} onclose={() => (settingsOpen = false)} />
+  <SettingsModal appVersion={info?.version} {narrow} onclose={() => (settingsOpen = false)} />
 {/if}
+
+<ConfirmDialog />
 
 {#if updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
     class="fixed z-40 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg {narrow
       ? 'inset-x-3'
-      : 'right-4 bottom-4 max-w-sm'}"
-    style="{narrow ? 'bottom: calc(0.75rem + var(--safe-bottom)); ' : ''}background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
+      : 'right-4 max-w-sm'}"
+    style="bottom: calc(0.75rem + var(--safe-bottom)); background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
     role="status"
   >
     <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>
@@ -575,8 +615,8 @@
 
 {#if toastText}
   <div
-    class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg px-4 py-2 text-sm text-white shadow-lg"
-    style="background: #233030"
+    class="fixed left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg border px-4 py-2 text-sm shadow-lg"
+    style="bottom: calc({narrow && updater.available && !updater.dismissedBanner && !settingsOpen ? '4.25rem' : '1rem'} + var(--safe-bottom)); background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
     role="status"
   >
     {toastText}
@@ -586,11 +626,20 @@
 <svelte:window onkeydown={onActivity} onpointerdown={onActivity} />
 
 {#if error}
+  {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
-    class="fixed bottom-4 left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg px-4 py-2 text-sm text-white shadow-lg"
-    style="background: var(--danger)"
+    class="fixed left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2 text-sm shadow-lg"
+    style="bottom: calc({toastText && hasNarrowBanner ? '7.5rem' : toastText || hasNarrowBanner ? '4.25rem' : '1rem'} + var(--safe-bottom)); background: var(--danger-solid); color: var(--danger-fg)"
     role="alert"
   >
-    {error}
+    <span class="min-w-0 flex-1">{error}</span>
+    <button
+      type="button"
+      class="shrink-0 rounded p-0.5 opacity-85 hover:opacity-100"
+      aria-label={t("common.close")}
+      onclick={dismissError}
+    >
+      <X size={15} />
+    </button>
   </div>
 {/if}

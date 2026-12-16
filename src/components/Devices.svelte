@@ -3,6 +3,7 @@
   import QRCode from "qrcode";
   import { ChevronLeft, Copy, Laptop, QrCode, Smartphone, X, Check } from "@lucide/svelte";
   import { api, errorText, type AppInfo, type Device } from "../lib/api";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { formatDate, t } from "../lib/i18n";
 
   let {
@@ -115,7 +116,7 @@
   }
 
   async function remove(d: Device) {
-    if (!confirm(t("devices.disconnectConfirm", { name: d.name }))) return;
+    if (!(await confirmAction({ message: t("devices.disconnectConfirm", { name: d.name }), confirmLabel: t("common.delete"), danger: true }))) return;
     try {
       await api.removeDevice(d.id);
       load();
@@ -297,10 +298,10 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #9a9a9e;
+    background: var(--fg-dim);
     margin-right: 2px;
   }
   .dot.online {
-    background: #34c759;
+    background: var(--ok);
   }
 </style>

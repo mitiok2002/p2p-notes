@@ -16,6 +16,7 @@
     X,
   } from "@lucide/svelte";
   import { api, type Folder, type TagCount, type View } from "../lib/api";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { t } from "../lib/i18n";
 
   let {
@@ -133,7 +134,7 @@
   }
 
   async function remove(f: Folder) {
-    if (!confirm(t("sidebar.deleteFolderConfirm", { name: f.name }))) return;
+    if (!(await confirmAction({ message: t("sidebar.deleteFolderConfirm", { name: f.name }), confirmLabel: t("common.delete"), danger: true }))) return;
     try {
       await api.deleteFolder(f.id);
       if (view.kind === "folder" && view.id === f.id) onselect({ kind: "all" });

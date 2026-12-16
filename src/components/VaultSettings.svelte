@@ -10,6 +10,7 @@
     type PickedFile,
     type VaultStatus,
   } from "../lib/api";
+  import { confirmAction } from "../lib/confirm.svelte";
   import { formatDate, formatSize, t } from "../lib/i18n";
   import { printRecoverySheet, saveRecoverySheet } from "../lib/recoverySheet";
 
@@ -72,7 +73,7 @@
   const changePassword = () =>
     act("pw", async () => {
       if (newPw !== newPw2) throw t("vset.newPwMismatch");
-      if (passwordScore(newPw) < 2 && !confirm(t("vset.weakNewConfirm"))) return;
+      if (passwordScore(newPw) < 2 && !(await confirmAction({ message: t("vset.weakNewConfirm"), confirmLabel: t("common.confirm") }))) return;
       await api.vaultChangePassword(oldPw, newPw);
       oldPw = newPw = newPw2 = "";
       return t("vset.pwChanged");
@@ -80,6 +81,7 @@
 
   const regenerateRecovery = () =>
     act("rec", async () => {
+      if (!(await confirmAction({ message: t("vset.regenConfirm"), confirmLabel: t("common.confirm"), danger: true }))) return;
       const w = await api.vaultRegenerateRecovery(recPw, recWordCount);
       recPw = "";
       recWords = w.trim().split(/\s+/);
@@ -447,8 +449,8 @@
   }
   .danger {
     margin-top: 0.4rem;
-    background: var(--danger);
-    color: white;
+    background: var(--danger-solid);
+    color: var(--danger-fg);
   }
   .warn {
     border-radius: 8px;

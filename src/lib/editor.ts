@@ -178,7 +178,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
               if (isMobile()) await saveToDevice(a);
               else await api.openAttachment(a.hash, a.key, a.name);
             } catch (err) {
-              alert(String(err));
+              window.dispatchEvent(new CustomEvent("notes-error", { detail: err }));
             }
           };
           actions.append(btn);
@@ -1029,7 +1029,7 @@ async function saveToDevice(a: AttachmentInfo) {
 export async function addFiles(editor: Editor, files: FileList | File[], pos?: number) {
   for (const file of Array.from(files)) {
     if (file.size > MAX_ATTACHMENT) {
-      alert(t("editor.fileTooLarge", { name: file.name }));
+      window.dispatchEvent(new CustomEvent("notes-error", { detail: t("editor.fileTooLarge", { name: file.name }) }));
       continue;
     }
     const data = new Uint8Array(await file.arrayBuffer());

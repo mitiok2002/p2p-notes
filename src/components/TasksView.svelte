@@ -21,6 +21,7 @@
   } from "../lib/api";
   import { formatDueDate, t, todayIso } from "../lib/i18n";
   import MiniCalendar from "./MiniCalendar.svelte";
+  import ModalDialog from "./ModalDialog.svelte";
 
   let {
     narrow,
@@ -836,46 +837,33 @@
 
 <!-- Clear confirmation modal for Note Lists -->
 {#if clearConfirm}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    onclick={(e) => {
-      if (e.target === e.currentTarget) clearConfirm = null;
-    }}
-  >
-    <div
-      class="w-full max-w-sm rounded-xl border p-4 shadow-xl"
-      style="background: var(--bg-elevated); border-color: var(--border)"
-    >
-      <p class="text-sm">{clearConfirm.message}</p>
-      <div class="mt-4 flex justify-end gap-2">
-        <button
-          type="button"
-          class="rounded-lg border px-3 py-1.5 text-xs"
-          style="border-color: var(--border)"
-          onclick={() => (clearConfirm = null)}>{t("common.cancel")}</button
-        >
-        <button
-          type="button"
-          class="rounded-lg px-3 py-1.5 text-xs font-semibold text-white"
-          style="background: var(--danger)"
-          onclick={async () => {
-            const fn = clearConfirm!.action;
-            clearConfirm = null;
-            try {
-              await fn();
-            } catch (e) {
-              onerror(e);
-            }
-          }}>{t("common.clear")}</button
-        >
-      </div>
+  <ModalDialog open={true} onclose={() => (clearConfirm = null)} ariaLabel={clearConfirm.message}>
+    <p class="text-sm">{clearConfirm.message}</p>
+    <div class="mt-4 flex justify-end gap-2">
+      <!-- svelte-ignore a11y_autofocus -->
+      <button
+        type="button"
+        class="rounded-lg border px-3 py-1.5 text-xs"
+        style="border-color: var(--border)"
+        autofocus
+        onclick={() => (clearConfirm = null)}>{t("common.cancel")}</button
+      >
+      <button
+        type="button"
+        class="rounded-lg px-3 py-1.5 text-xs font-semibold"
+        style="background: var(--danger-solid); color: var(--danger-fg)"
+        onclick={async () => {
+          const fn = clearConfirm!.action;
+          clearConfirm = null;
+          try {
+            await fn();
+          } catch (e) {
+            onerror(e);
+          }
+        }}>{t("common.clear")}</button
+      >
     </div>
-  </div>
+  </ModalDialog>
 {/if}
 
 <style>
