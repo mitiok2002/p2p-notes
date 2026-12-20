@@ -823,7 +823,6 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
         if (typeof getPos === "function") {
           editor
             .chain()
-            .focus(undefined, { scrollIntoView: false })
             .command(({ tr }) => {
               const position = getPos();
               if (typeof position !== "number") return false;

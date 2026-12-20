@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { CheckSquare, FileText, Lock, LockOpen, Plus } from "@lucide/svelte";
+  import { CheckSquare, FileText, Lock, LockOpen, Mic, Plus } from "@lucide/svelte";
   import type { View, VoiceResult } from "../lib/api";
   import { t } from "../lib/i18n";
   import {
@@ -42,22 +42,31 @@
     voiceActive || (voiceState.target === "list" && voiceState.status !== "idle"),
   );
 
-  // Single FAB: short tap = onnew(), long press (~380ms) = voice recording
-  const HOLD_THRESHOLD_MS = 380;
+  // Single FAB: short tap = onnew(), long press (~580ms with shrinking ring) = voice recording
+  const GRACE_MS = 80;
+  const HOLD_THRESHOLD_MS = 580;
   let fabHolding = $state(false);
+  let ringShrinking = $state(false);
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
   let activePointerId: number | null = null;
   let usedHoldVoice = false;
+  let suppressNextClick = false;
 
-  function clearHoldTimer() {
+  function clearHoldTimers() {
+    if (graceTimer !== null) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
     if (holdTimer !== null) {
       clearTimeout(holdTimer);
       holdTimer = null;
     }
+    ringShrinking = false;
   }
 
   onDestroy(() => {
-    clearHoldTimer();
+    clearHoldTimers();
   });
 
   function onFabPointerDown(e: PointerEvent) {
@@ -65,7 +74,8 @@
     if (voiceBusy || voiceState.status !== "idle") return;
     activePointerId = e.pointerId;
     usedHoldVoice = false;
-    fabHolding = false;
+    suppressNextClick = false;
+    fabHolding = true;
 
     const btn = e.currentTarget as HTMLElement | null;
     try {
@@ -75,19 +85,31 @@
     }
 
     if (!onvoice) return;
-    clearHoldTimer();
+    clearHoldTimers();
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      if (activePointerId !== e.pointerId) return;
+      ringShrinking = true;
+    }, GRACE_MS);
     holdTimer = setTimeout(() => {
       holdTimer = null;
       if (activePointerId !== e.pointerId) return;
       usedHoldVoice = true;
-      fabHolding = true;
+      suppressNextClick = true;
+      fabHolding = false;
+      ringShrinking = false;
+      try {
+        navigator.vibrate?.(20);
+      } catch {
+        // ignore vibration unsupported
+      }
       void startRecording("list", inVault, (res) => onvoice?.(res), { from: "dialog" });
     }, HOLD_THRESHOLD_MS);
   }
 
   function onFabPointerUp(e: PointerEvent) {
     if (activePointerId !== null && e.pointerId !== activePointerId) return;
-    clearHoldTimer();
+    clearHoldTimers();
     activePointerId = null;
 
     if (usedHoldVoice) {
@@ -96,12 +118,11 @@
       return;
     }
     fabHolding = false;
-    onnew?.();
   }
 
   function onFabPointerCancel(e: PointerEvent) {
     if (activePointerId !== null && e.pointerId !== activePointerId) return;
-    clearHoldTimer();
+    clearHoldTimers();
     activePointerId = null;
 
     if (usedHoldVoice) {
@@ -112,9 +133,12 @@
     fabHolding = false;
   }
 
-  function onFabClick(e: MouseEvent) {
-    // Allow keyboard activation (detail === 0); pointer taps are handled in onFabPointerUp
-    if (e.detail === 0) onnew?.();
+  function onFabClick() {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    onnew?.();
   }
 </script>
 
@@ -182,16 +206,10 @@
 
       {#if showFab}
         <div class="pointer-events-auto relative shrink-0">
-          {#if fabHolding}
-            <div
-              class="np-voice-pulse pointer-events-none absolute -inset-1.5 rounded-full"
-              style="border: 2px solid var(--accent);"
-              aria-hidden="true"
-            ></div>
-          {/if}
+          <div class="hold-ring" class:shrinking={ringShrinking} aria-hidden="true"></div>
           <button
             type="button"
-            class="np-fab-btn"
+            class="np-fab-btn relative"
             class:holding={fabHolding}
             disabled={voiceBusy}
             aria-label={t("nav.newNote")}
@@ -204,6 +222,11 @@
           >
             <Plus size={26} strokeWidth={2.4} />
           </button>
+          {#if onvoice}
+            <span class="mic-corner-badge" aria-hidden="true">
+              <Mic size={11} strokeWidth={2.5} />
+            </span>
+          {/if}
         </div>
       {/if}
     </div>
@@ -237,5 +260,48 @@
     .dock-btn {
       padding: 0 11px;
     }
+  }
+  .hold-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    border: 3px solid var(--accent);
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(1.68);
+  }
+  .hold-ring.shrinking {
+    animation: fabShrinkToEdge 500ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  }
+  @keyframes fabShrinkToEdge {
+    0% {
+      transform: scale(1.68);
+      opacity: 0.28;
+      border-width: 2.5px;
+    }
+    70% {
+      opacity: 0.88;
+    }
+    100% {
+      transform: scale(1);
+      opacity: 1;
+      border-width: 4px;
+    }
+  }
+  .mic-corner-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-card);
+    color: var(--accent-strong);
+    border: 2px solid var(--bg-list);
+    box-shadow: 0 2px 6px rgba(15, 45, 45, 0.2);
+    pointer-events: none;
   }
 </style>

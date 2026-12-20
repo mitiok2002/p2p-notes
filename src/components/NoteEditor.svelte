@@ -393,6 +393,8 @@
       if (wasOpen && next === 0) {
         editorFocused = false;
         activePillPopover = null;
+      } else if (!wasOpen && next > 40) {
+        requestAnimationFrame(() => session?.editor.commands.scrollIntoView());
       }
     };
     nativeImeHeight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--native-ime-bottom")) || 0;
@@ -1136,12 +1138,19 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
     class="min-h-0 flex-1 overflow-y-auto"
+    style={narrow && !inTrash && editorKeyboardOpen
+      ? "margin-bottom: calc(max(var(--safe-bottom), var(--ime-bottom, 0px)) + 76px);"
+      : undefined}
     onpointerdown={handleCanvasPointerDown}
     onclick={handleCanvasClick}
   >
     <div
       class="mx-auto max-w-[72ch] px-6 pt-4 sm:px-10"
-      style={narrow && !inTrash ? "padding-bottom: calc(max(var(--safe-bottom), var(--ime-bottom, 0px)) + 96px);" : undefined}
+      style={narrow && !inTrash
+        ? editorKeyboardOpen
+          ? "padding-bottom: 24px;"
+          : "padding-bottom: calc(var(--safe-bottom) + 96px);"
+        : undefined}
     >
       {#if row && (inTrash || completedCount > 0)}
         <div class="editor-status-bar mb-2 flex items-center justify-center gap-3 text-xs" style="color: var(--fg-dim)">

@@ -312,6 +312,12 @@ fn devices(s: State<'_, AppState>) -> R<Vec<Device>> {
 }
 
 #[tauri::command]
+async fn sync_network_changed(s: State<'_, AppState>) -> R<()> {
+    s.core.network_changed().await;
+    Ok(())
+}
+
+#[tauri::command]
 fn rename_device(s: State<'_, AppState>, name: String) -> R<()> {
     s.core.rename_device(name.trim()).map_err(err)
 }
@@ -735,12 +741,17 @@ fn default_device_name() -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "notes_core=info,notes_p2p_lib=info".into()),
-        )
-        .try_init();
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "notes_core=info,notes_p2p_lib=info".into());
+    #[cfg(target_os = "android")]
+    {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        if let Ok(layer) = tracing_android::layer("notes-p2p") {
+            let _ = tracing_subscriber::registry().with(env_filter).with(layer).try_init();
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = tracing_subscriber::fmt().with_env_filter(env_filter).try_init();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -878,6 +889,7 @@ pub fn run() {
             create_note_list,
             pdf_text_preview,
             devices,
+            sync_network_changed,
             rename_device,
             remove_device,
             invite_code,

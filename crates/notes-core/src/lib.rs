@@ -228,6 +228,12 @@ impl Core {
         }
     }
 
+    pub async fn network_changed(&self) {
+        if let Some(s) = self.inner.sync.get() {
+            s.network_changed().await;
+        }
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.inner.events.subscribe()
     }
@@ -371,6 +377,10 @@ impl Core {
                 s.trust_changed();
             }
         } else if let Some(note_id) = doc_id.strip_prefix(NOTE_PREFIX) {
+            if self.is_note_purged(note_id) {
+                let _ = self.erase_note_locally(note_id, Vec::new());
+                return Ok(());
+            }
             let c = index::extract(note_id, doc);
             for a in &c.attachments {
                 if store::is_pdf_attachment(&a.mime, &a.name) {
@@ -427,10 +437,24 @@ impl Core {
         doc.get_map("notes")
     }
 
+    fn is_note_purged(&self, note_id: &str) -> bool {
+        let Ok(doc) = self.doc(CATALOG) else {
+            return false;
+        };
+        let Ok(entry) = Self::note_entry(&doc, note_id) else {
+            return false;
+        };
+        matches!(
+            entry.get("purged"),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        )
+    }
+
     fn reindex_catalog(&self) -> Result<()> {
         let doc = self.doc(CATALOG)?;
         let value = Self::catalog_notes(&doc).get_deep_value();
         let LoroValue::Map(notes) = value else { return Ok(()) };
+        let mut purged_ids = Vec::new();
         let store = self.inner.store.lock().unwrap();
         for (id, v) in notes.iter() {
             let LoroValue::Map(m) = v else { continue };
@@ -447,6 +471,7 @@ impl Core {
             let is_checklist = matches!(m.get("is_checklist"), Some(LoroValue::Bool(true)));
             if matches!(m.get("purged"), Some(LoroValue::Bool(true))) {
                 store.index_remove_note(id)?;
+                purged_ids.push(id.to_string());
                 continue;
             }
             let mut explicit_tags = Vec::new();
@@ -475,6 +500,10 @@ impl Core {
                 &explicit_tags,
                 &suppressed_tags,
             )?;
+        }
+        drop(store);
+        for id in purged_ids {
+            let _ = self.erase_note_locally(&id, Vec::new());
         }
         Ok(())
     }
@@ -1677,5 +1706,51 @@ mod tests {
         assert_eq!(legacy.name, "Legacy");
         assert_eq!(legacy.color, None);
         assert_eq!(legacy.icon, None);
+    }
+
+    #[test]
+    fn late_update_does_not_resurrect_purged_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+        let note_id = core.create_note("").unwrap();
+        write_note(&core, &note_id, |_, ch| push_paragraph(ch, "Initial content"));
+        assert_eq!(core.list_notes(None, None, false, None, None).unwrap().len(), 1);
+
+        core.purge_note(&note_id).unwrap();
+        assert!(core.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(core.list_notes(None, None, true, None, None).unwrap().is_empty());
+
+        // Simulate a late note:<id> update arriving from a peer after catalog marked it purged.
+        let late_doc = LoroDoc::new();
+        let root = late_doc.get_map("doc");
+        root.insert("nodeName", "doc").unwrap();
+        root.insert_container("attributes", LoroMap::new()).unwrap();
+        let children = root.insert_container("children", LoroList::new()).unwrap();
+        push_paragraph(&children, "Zombie content");
+        late_doc.commit();
+        let late_bytes = late_doc.export(ExportMode::Snapshot).unwrap();
+        let peer = iroh::SecretKey::generate().public();
+
+        core.apply_update(&note_doc_id(&note_id), &late_bytes, Origin::Peer(peer))
+            .unwrap();
+
+        assert!(core.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(core.list_notes(None, None, true, None, None).unwrap().is_empty());
+        assert!(!core.inner.docs.lock().unwrap().contains_key(&note_doc_id(&note_id)));
+
+        // Also ensure catalog reindex marking a previously present note purged erases it locally.
+        let note2 = core.create_note("").unwrap();
+        write_note(&core, &note2, |_, ch| push_paragraph(ch, "Second note"));
+        assert!(core.inner.docs.lock().unwrap().contains_key(&note_doc_id(&note2)));
+        let remote_cat = LoroDoc::new();
+        remote_cat.import(&core.doc(CATALOG).unwrap().export(ExportMode::Snapshot).unwrap()).unwrap();
+        let before = remote_cat.oplog_vv();
+        Core::note_entry(&remote_cat, &note2).unwrap().insert("purged", true).unwrap();
+        remote_cat.commit();
+        let cat_update = remote_cat.export(ExportMode::updates(&before)).unwrap();
+        core.apply_update(CATALOG, &cat_update, Origin::Peer(peer)).unwrap();
+        assert!(core.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(core.list_notes(None, None, true, None, None).unwrap().is_empty());
+        assert!(!core.inner.docs.lock().unwrap().contains_key(&note_doc_id(&note2)));
     }
 }

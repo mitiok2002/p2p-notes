@@ -77,6 +77,7 @@
   let onlineDevicesCount = $state(0);
   let tasksTick = $state(0);
   let tasksAddTrigger = $state(0);
+  let activeTasksNoteId = $state<string | null>(null);
   let openTasksCount = $state(0);
   let trashCount = $state(0);
   let settingsOpen = $state(false);
@@ -377,6 +378,19 @@
     };
     window.addEventListener("popstate", onPop);
     document.addEventListener("visibilitychange", onVisibility);
+    let lastNetPoke = 0;
+    const pokeNetwork = () => {
+      const now = Date.now();
+      if (now - lastNetPoke < 3_000) return;
+      lastNetPoke = now;
+      void api.syncNetworkChanged().catch(() => {});
+      refreshDevicesCount();
+    };
+    const onNetVisibility = () => {
+      if (document.visibilityState === "visible") pokeNetwork();
+    };
+    window.addEventListener("online", pokeNetwork);
+    document.addEventListener("visibilitychange", onNetVisibility);
     const onToast = (e: Event) => {
       toastText = (e as CustomEvent<string>).detail;
       clearTimeout(toastTimer);
@@ -444,6 +458,8 @@
       mediumQuery.removeEventListener("change", onMediumChange);
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", pokeNetwork);
+      document.removeEventListener("visibilitychange", onNetVisibility);
       window.removeEventListener("notes-toast", onToast);
       window.removeEventListener("notes-error", onErrorEvent);
       un.then((f) => f());
@@ -690,6 +706,34 @@
     return null;
   }
 
+  async function createVoiceTask(result: VoiceResult) {
+    try {
+      const targetNoteId = activeTasksNoteId;
+      const items = result.structured?.items ?? [];
+      if (items.length > 0) {
+        for (const it of items) {
+          const text = it.text.trim();
+          if (!text) continue;
+          if (targetNoteId) await api.addNoteCheckItem(targetNoteId, text, it.due ?? null);
+          else await api.createQuickTask(text, it.due ?? null);
+        }
+        tasksTick++;
+        await refreshTasksCount();
+        toast(t("tasks.voiceTasksAdded", { n: items.length }));
+        return;
+      }
+      const text = (result.structured?.cleaned_text || result.text || "").trim();
+      if (!text) return;
+      if (targetNoteId) await api.addNoteCheckItem(targetNoteId, text, null);
+      else await api.createQuickTask(text, null);
+      tasksTick++;
+      await refreshTasksCount();
+      toast(t("tasks.voiceTaskAdded"));
+    } catch (e) {
+      showError(e);
+    }
+  }
+
   async function createVoiceNote(result: VoiceResult, targetVault: boolean) {
     try {
       editorReturnView = null;
@@ -820,6 +864,10 @@
   }
 
   function openVaultSettings() {
+    if (narrow) {
+      vaultSettings = true;
+      return;
+    }
     const prev = selected;
     selected = null;
     if (prev) leaveNote(prev);
@@ -1002,6 +1050,7 @@
           pane={pane === "editor" ? "editor" : "list"}
           tick={tasksTick}
           addTrigger={tasksAddTrigger}
+          onactiveNoteChange={(nid) => (activeTasksNoteId = nid)}
           hasUpdate={Boolean(updater.available)}
           onopenSettings={() => (settingsOpen = true)}
           onbackToSidebar={() => (drawerOpen = true)}
@@ -1097,7 +1146,7 @@
                 }
               }}
             />
-          {:else if inVault && vaultSettings && vault}
+          {:else if !narrow && inVault && vaultSettings && vault}
             <VaultSettings status={vault} {narrow} onback={back} onchanged={() => (refreshVault(), refreshNotes())} />
           {:else if selected}
             {#key selected}
@@ -1182,7 +1231,10 @@
         if (view.kind === "tasks") tasksAddTrigger++;
         else newNote();
       }}
-      onvoice={(res) => createVoiceNote(res, inVault)}
+      onvoice={(res) => {
+        if (view.kind === "tasks") return createVoiceTask(res);
+        return createVoiceNote(res, inVault);
+      }}
     />
   {/if}
 </div>
@@ -1261,6 +1313,15 @@
     onsubViewChange={(v) => (settingsSubView = v)}
     onerror={showError}
     onclose={closeSettings}
+  />
+{/if}
+
+{#if narrow && inVault && vaultSettings && vault?.unlocked}
+  <VaultSettings
+    status={vault}
+    narrow={true}
+    onback={() => (vaultSettings = false)}
+    onchanged={() => (refreshVault(), refreshNotes())}
   />
 {/if}
 

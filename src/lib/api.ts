@@ -286,6 +286,7 @@ export const api = {
   pdfTextPreview: (hash: string) => invoke<string | null>("pdf_text_preview", { hash }),
 
   devices: () => invoke<Device[]>("devices"),
+  syncNetworkChanged: () => invoke<void>("sync_network_changed"),
   renameDevice: (name: string) => invoke("rename_device", { name }),
   removeDevice: (id: string) => invoke("remove_device", { id }),
   inviteCode: () => invoke<string>("invite_code"),

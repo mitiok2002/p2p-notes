@@ -12,7 +12,6 @@
     Pin,
     Search,
     Settings,
-    Shield,
     SquarePen,
     Trash2,
     X,
@@ -432,46 +431,56 @@
         </h1>
       </div>
 
-      <!-- Vault inline status bar + Lock button + subtle trash/settings -->
+      <!-- Vault horizontal pill bar (matches Notes & Tasks) -->
       {#if vault}
-        <div class="mb-4 flex flex-col gap-2">
-          <div
-            class="flex items-center justify-between gap-2 rounded-2xl py-2 pr-2 pl-3"
-            style="background: var(--accent-soft); color: var(--sel-fg);"
+        <div class="no-scrollbar -mx-4 mb-5 flex items-center gap-2 overflow-x-auto px-4 pb-1">
+          <button
+            type="button"
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95"
+            style="background: var(--bg-card); box-shadow: var(--np-btn-shadow); color: var(--fg);"
+            aria-label={t("list.vaultSettings")}
+            title={t("list.vaultSettings")}
+            onclick={vault.onsettings}
           >
-            <div class="flex min-w-0 items-center gap-2 text-xs font-medium">
-              <Shield size={15} class="shrink-0" />
-              <span class="truncate">{t("vault.screenProtection")}</span>
-            </div>
-            <button
-              type="button"
-              class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-transform active:scale-95"
-              style="background: var(--bg-card); color: var(--sel-fg); box-shadow: 0 1px 3px rgba(15,45,45,0.08);"
-              onclick={vault.onlock}
-            >
-              <Lock size={13} strokeWidth={2.2} />
-              <span>{t("vault.lockBtn")}</span>
-            </button>
-          </div>
-          <div class="flex items-center gap-2 px-0.5">
-            <button
-              type="button"
-              class="vault-sub-pill"
-              class:active={trash}
-              onclick={vault.ontrash}
-            >
-              <Trash2 size={13} />
-              <span>{trash ? t("list.backToVault") : t("list.vaultTrash")}</span>
-            </button>
-            <button
-              type="button"
-              class="vault-sub-pill"
-              onclick={vault.onsettings}
-            >
-              <Settings size={13} />
-              <span>{t("list.vaultSettings")}</span>
-            </button>
-          </div>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2.5 4.5 5.6v5.9c0 4.9 3.2 9 7.5 10.4 4.3-1.4 7.5-5.5 7.5-10.4V5.6L12 2.5Z" stroke-width="1.8" />
+              <circle cx="12" cy="11.8" r="2.2" stroke-width="1.65" />
+              <path d="M12 7.8v1.7M12 14.1v1.7M15.46 9.8l-1.47.85M8.54 13.8l1.47-.85M15.46 13.8l-1.47-.85M8.54 9.8l1.47.85" stroke-width="1.65" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            class="folder-pill"
+            class:active={!trash}
+            onclick={() => {
+              if (trash) vault.ontrash();
+            }}
+          >
+            <span>{t("nav.allTags")}</span>
+          </button>
+
+          <button
+            type="button"
+            class="folder-pill"
+            class:active={trash}
+            onclick={() => {
+              if (!trash) vault.ontrash();
+            }}
+          >
+            <Trash2 size={13} />
+            <span>{t("sidebar.trash")}</span>
+          </button>
+
+          <button
+            type="button"
+            class="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold transition-transform active:scale-95"
+            style="background: var(--accent-soft); color: var(--accent-strong);"
+            onclick={vault.onlock}
+          >
+            <Lock size={13} strokeWidth={2.2} />
+            <span>{t("vault.lockBtn")}</span>
+          </button>
         </div>
       {/if}
 
@@ -976,24 +985,6 @@
     transform: scale(0.96);
   }
   .folder-pill.active {
-    background: var(--bg-sel);
-    color: var(--sel-fg);
-    font-weight: 600;
-  }
-  .vault-sub-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 32px;
-    padding: 0 12px;
-    border-radius: 9999px;
-    background: var(--bg-card);
-    color: var(--fg-dim);
-    font-size: 12px;
-    font-weight: 500;
-    box-shadow: 0 1px 2px rgba(15, 45, 45, 0.05);
-  }
-  .vault-sub-pill.active {
     background: var(--bg-sel);
     color: var(--sel-fg);
     font-weight: 600;

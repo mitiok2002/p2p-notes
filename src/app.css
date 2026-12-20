@@ -124,6 +124,7 @@ body,
 #app {
   height: 100%;
   margin: 0;
+  overflow: hidden;
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-sans);

@@ -1,5 +1,7 @@
 package com.mitiok2002.notesp2p
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
@@ -17,6 +19,12 @@ class MainActivity : TauriActivity() {
   private var lastTopDp: Int = 0
   private var lastBottomDp: Int = 0
   private var lastImeDp: Int = 0
+  private val multicastLock: WifiManager.MulticastLock? by lazy {
+    val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    wifi?.createMulticastLock("notes-p2p-mdns")?.apply {
+      setReferenceCounted(false)
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -46,6 +54,15 @@ class MainActivity : TauriActivity() {
 
   override fun onResume() {
     super.onResume()
+    try {
+      multicastLock?.let { lock ->
+        if (!lock.isHeld) {
+          lock.acquire()
+        }
+      }
+    } catch (_: Throwable) {
+      // Some devices or restricted profiles deny multicast lock changes.
+    }
     activeWebView?.let { webView ->
       findViewById<View>(android.R.id.content)?.let { contentView ->
         ViewCompat.getRootWindowInsets(contentView)?.let { rootInsets ->
@@ -54,6 +71,28 @@ class MainActivity : TauriActivity() {
         ViewCompat.requestApplyInsets(contentView)
       }
       applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp)
+    }
+  }
+
+  override fun onPause() {
+    releaseMulticastLock()
+    super.onPause()
+  }
+
+  override fun onDestroy() {
+    releaseMulticastLock()
+    super.onDestroy()
+  }
+
+  private fun releaseMulticastLock() {
+    try {
+      multicastLock?.let { lock ->
+        if (lock.isHeld) {
+          lock.release()
+        }
+      }
+    } catch (_: Throwable) {
+      // Ignore release failures when the lock is already invalid or released.
     }
   }
 
