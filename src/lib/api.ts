@@ -25,7 +25,14 @@ export type NoteRow = {
   source: string;
 };
 
-export type Folder = { id: string; name: string; parent_id: string; created_at: number };
+export type Folder = {
+  id: string;
+  name: string;
+  parent_id: string;
+  created_at: number;
+  color?: string | null;
+  icon?: string | null;
+};
 
 export type TagCount = { tag: string; count: number };
 
@@ -220,7 +227,25 @@ export const api = {
   deleteNote: (id: string) => invoke("delete_note", { id }),
   restoreNote: (id: string) => invoke("restore_note", { id }),
   purgeNote: (id: string) => invoke("purge_note", { id }),
-  createFolder: (name: string, parentId = "") => invoke<string>("create_folder", { name, parentId }),
+  createFolder: (name: string, parentId = "", color?: string | null, icon?: string | null) =>
+    invoke<string>("create_folder", {
+      name,
+      parentId,
+      color: color ?? null,
+      icon: icon ?? null,
+    }),
+  updateFolder: (
+    id: string,
+    patch: { name?: string; color?: string | null; icon?: string | null },
+  ) =>
+    invoke("update_folder", {
+      id,
+      name: patch.name,
+      color: patch.color === undefined ? undefined : patch.color,
+      clearColor: patch.color === null,
+      icon: patch.icon === undefined ? undefined : patch.icon,
+      clearIcon: patch.icon === null,
+    }),
   renameFolder: (id: string, name: string) => invoke("rename_folder", { id, name }),
   moveFolder: (id: string, parentId: string) => invoke("move_folder", { id, parentId }),
   deleteFolder: (id: string) => invoke("delete_folder", { id }),

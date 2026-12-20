@@ -12,7 +12,7 @@ import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
-import { LoroSyncPlugin, LoroUndoPlugin, redo, undo } from "loro-prosemirror";
+import { LoroSyncPlugin, LoroUndoPlugin, canRedo, canUndo, redo, undo } from "loro-prosemirror";
 import { api, type AttachmentInfo, type ParsedTaskItem, type VoiceResult } from "./api";
 import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
@@ -1711,6 +1711,19 @@ function buildRawBlockquote(rawText: string): Record<string, unknown> {
   };
 }
 
+function isEditorDocEmpty(editor: Editor): boolean {
+  const doc = editor.state.doc;
+  if (doc.textContent.trim().length > 0) return false;
+  let hasMedia = false;
+  doc.descendants((node) => {
+    if (node.type.name === "attachment" || node.type.name === "secret" || node.type.name === "image") {
+      hasMedia = true;
+      return false;
+    }
+  });
+  return !hasMedia;
+}
+
 export function insertVoiceResult(
   editor: Editor,
   result: VoiceResult,
@@ -1718,7 +1731,8 @@ export function insertVoiceResult(
 ) {
   const raw = result.text.trim();
   const st = result.structured ?? null;
-  const mode = opts?.mode ?? (opts?.asNewNote ? "new" : "inline");
+  const requestedMode = opts?.mode ?? (opts?.asNewNote ? "new" : "inline");
+  const mode = requestedMode === "inline" && isEditorDocEmpty(editor) ? "new" : requestedMode;
 
   if (mode === "new") {
     const nodes: Record<string, unknown>[] = [];
@@ -1879,3 +1893,5 @@ export function insertVoiceResult(
 
 export const editorUndo = (e: Editor) => undo(e.state, e.view.dispatch);
 export const editorRedo = (e: Editor) => redo(e.state, e.view.dispatch);
+export const editorCanUndo = (e: Editor) => canUndo(e.state);
+export const editorCanRedo = (e: Editor) => canRedo(e.state);

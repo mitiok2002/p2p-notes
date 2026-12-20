@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Single-color Material You monochrome layer using evenOdd alpha cutouts -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.82"
+        android:scaleY="0.82">
+        <!-- Back synced sheet (lower opacity for silhouette separation) -->
+        <group
+            android:pivotX="49"
+            android:pivotY="54"
+            android:rotation="-11">
+            <path
+                android:fillAlpha="0.42"
+                android:fillColor="#FFFFFF"
+                android:pathData="M32,23 H63 A9,9 0 0,1 72,32 V74 A9,9 0 0,1 63,83 H32 A9,9 0 0,1 23,74 V32 A9,9 0 0,1 32,23 Z" />
+        </group>
+
+        <!-- Front sheet with real cutouts for title bar, checkbox, and lines -->
+        <group
+            android:pivotX="58"
+            android:pivotY="55"
+            android:rotation="6">
+            <path
+                android:fillColor="#FFFFFF"
+                android:fillType="evenOdd"
+                android:pathData="M42,24 H73 A9,9 0 0,1 82,33 V75 A9,9 0 0,1 73,84 H42 A9,9 0 0,1 33,75 V33 A9,9 0 0,1 42,24 Z M43.5,36 H70.5 A2.5,2.5 0 0,1 73,38.5 A2.5,2.5 0 0,1 70.5,41 H43.5 A2.5,2.5 0 0,1 41,38.5 A2.5,2.5 0 0,1 43.5,36 Z M43.6,47 H46.9 A2.6,2.6 0 0,1 49.5,49.6 V52.9 A2.6,2.6 0 0,1 46.9,55.5 H43.6 A2.6,2.6 0 0,1 41,52.9 V49.6 A2.6,2.6 0 0,1 43.6,47 Z M55,49.3 H72 A2,2 0 0,1 74,51.3 A2,2 0 0,1 72,53.3 H55 A2,2 0 0,1 53,51.3 A2,2 0 0,1 55,49.3 Z M43,61.5 H70 A2,2 0 0,1 72,63.5 A2,2 0 0,1 70,65.5 H43 A2,2 0 0,1 41,63.5 A2,2 0 0,1 43,61.5 Z M43,70.5 H60 A2,2 0 0,1 62,72.5 A2,2 0 0,1 60,74.5 H43 A2,2 0 0,1 41,72.5 A2,2 0 0,1 43,70.5 Z" />
+        </group>
+    </group>
+</vector>

@@ -83,6 +83,8 @@ pub struct Folder {
     pub name: String,
     pub parent_id: String,
     pub created_at: i64,
+    pub color: Option<String>,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -717,6 +719,8 @@ impl Core {
                     Some(LoroValue::I64(n)) => *n,
                     _ => 0,
                 };
+                let color = opt_trimmed_str(f.get("color"));
+                let icon = opt_trimmed_str(f.get("icon"));
                 Some((
                     id.to_string(),
                     Folder {
@@ -724,6 +728,8 @@ impl Core {
                         name,
                         parent_id,
                         created_at,
+                        color,
+                        icon,
                     },
                 ))
             })
@@ -789,8 +795,16 @@ impl Core {
         out
     }
 
-    pub fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
+    pub fn create_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+        color: Option<&str>,
+        icon: Option<&str>,
+    ) -> Result<String> {
         let parent = parent_id.unwrap_or("").trim();
+        let color = color.map(str::trim).filter(|s| !s.is_empty());
+        let icon = icon.map(str::trim).filter(|s| !s.is_empty());
         let id = uuid::Uuid::new_v4().to_string();
         self.edit(CATALOG, |doc| {
             if !parent.is_empty() {
@@ -806,9 +820,53 @@ impl Core {
             f.insert("name", name)?;
             f.insert("parent_id", parent)?;
             f.insert("created_at", now_ms())?;
+            if let Some(c) = color {
+                f.insert("color", c)?;
+            }
+            if let Some(i) = icon {
+                f.insert("icon", i)?;
+            }
             Ok(())
         })?;
         Ok(id)
+    }
+
+    pub fn update_folder(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        color: Option<Option<&str>>,
+        icon: Option<Option<&str>>,
+    ) -> Result<()> {
+        self.edit(CATALOG, |doc| {
+            let entry = Self::folder_entry(doc, id)?;
+            if matches!(
+                entry.get("deleted"),
+                Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+            ) {
+                bail!("folder not found");
+            }
+            if let Some(n) = name {
+                let trimmed = n.trim();
+                if trimmed.is_empty() {
+                    bail!("folder name cannot be empty");
+                }
+                entry.insert("name", trimmed)?;
+            }
+            if let Some(c) = color {
+                match c.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(val) => entry.insert("color", val)?,
+                    None => entry.insert("color", LoroValue::Null)?,
+                }
+            }
+            if let Some(i) = icon {
+                match i.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(val) => entry.insert("icon", val)?,
+                    None => entry.insert("icon", LoroValue::Null)?,
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn move_folder(&self, id: &str, parent_id: &str) -> Result<()> {
@@ -1143,6 +1201,20 @@ impl Core {
     }
 }
 
+fn opt_trimmed_str(v: Option<&LoroValue>) -> Option<String> {
+    match v {
+        Some(LoroValue::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
 fn validate_doc_id(id: &str) -> Result<()> {
     let ok = id == CATALOG
         || id == GROUP
@@ -1216,11 +1288,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = test_core(dir.path());
 
-        assert!(core.create_folder("Bad", Some("nonexistent")).is_err());
+        assert!(core.create_folder("Bad", Some("nonexistent"), None, None).is_err());
 
-        let root_f = core.create_folder("Work", None).unwrap();
-        let child_f = core.create_folder("Projects", Some(&root_f)).unwrap();
-        let grand_f = core.create_folder("Rust", Some(&child_f)).unwrap();
+        let root_f = core.create_folder("Work", None, None, None).unwrap();
+        let child_f = core.create_folder("Projects", Some(&root_f), None, None).unwrap();
+        let grand_f = core.create_folder("Rust", Some(&child_f), None, None).unwrap();
 
         // Cycle prevention
         assert!(core.move_folder(&root_f, &root_f).is_err());
@@ -1245,8 +1317,8 @@ mod tests {
         assert_eq!(core.list_notes(Some(&root_f), None, false, Some(false), None).unwrap().len(), 2);
 
         // Simulate CRDT cycle A -> B -> A directly in catalog
-        let a = core.create_folder("A", None).unwrap();
-        let b = core.create_folder("B", Some(&a)).unwrap();
+        let a = core.create_folder("A", None, None, None).unwrap();
+        let b = core.create_folder("B", Some(&a), None, None).unwrap();
         core.edit(CATALOG, |doc| {
             Core::folder_entry(doc, &a)?.insert("parent_id", b.as_str())?;
             Ok(())
@@ -1539,5 +1611,71 @@ mod tests {
         assert_eq!(vrows.len(), 1);
         assert_eq!(vrows[0].id, vault_note_id);
         assert_eq!(vrows[0].source, "voice");
+    }
+
+    #[test]
+    fn folder_color_icon_create_update_clear_and_compat() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+
+        // Create with color/icon (whitespace trimmed) and without (backward compat).
+        let styled_id = core
+            .create_folder("Work", None, Some("  #3b82f6  "), Some(" briefcase "))
+            .unwrap();
+        let plain_id = core.create_folder("Plain", None, Some("   "), None).unwrap();
+
+        let folders = core.folders().unwrap();
+        let styled = folders.iter().find(|f| f.id == styled_id).unwrap();
+        assert_eq!(styled.color.as_deref(), Some("#3b82f6"));
+        assert_eq!(styled.icon.as_deref(), Some("briefcase"));
+
+        let plain = folders.iter().find(|f| f.id == plain_id).unwrap();
+        assert_eq!(plain.color, None);
+        assert_eq!(plain.icon, None);
+
+        // Update name, color, and icon.
+        core.update_folder(&styled_id, Some("  Workspaces  "), Some(Some("#0f766e")), Some(Some("star")))
+            .unwrap();
+        let folders = core.folders().unwrap();
+        let styled = folders.iter().find(|f| f.id == styled_id).unwrap();
+        assert_eq!(styled.name, "Workspaces");
+        assert_eq!(styled.color.as_deref(), Some("#0f766e"));
+        assert_eq!(styled.icon.as_deref(), Some("star"));
+
+        // Clear color via explicit None and icon via whitespace-only string -> stored as LoroValue::Null.
+        core.update_folder(&styled_id, None, Some(None), Some(Some("   "))).unwrap();
+        let folders = core.folders().unwrap();
+        let styled = folders.iter().find(|f| f.id == styled_id).unwrap();
+        assert_eq!(styled.name, "Workspaces");
+        assert_eq!(styled.color, None);
+        assert_eq!(styled.icon, None);
+
+        let doc = core.doc(CATALOG).unwrap();
+        let raw = Core::folder_entry(&doc, &styled_id).unwrap().get_deep_value();
+        let LoroValue::Map(m) = raw else { panic!("expected map") };
+        assert_eq!(m.get("color"), Some(&LoroValue::Null));
+        assert_eq!(m.get("icon"), Some(&LoroValue::Null));
+
+        // Empty trimmed name is rejected.
+        assert!(core.update_folder(&styled_id, Some("   "), None, None).is_err());
+
+        // Tombstoned folder rejects updates.
+        core.delete_folder(&styled_id).unwrap();
+        assert!(core.update_folder(&styled_id, Some("Nope"), None, None).is_err());
+
+        // Legacy folder entry missing color/icon keys decodes cleanly as None.
+        core.edit(CATALOG, |doc| {
+            let f = doc.get_map("folders").insert_container("legacy-id", LoroMap::new())?;
+            f.insert("name", "Legacy")?;
+            f.insert("parent_id", "")?;
+            f.insert("created_at", 1_i64)?;
+            Ok(())
+        })
+        .unwrap();
+        let folders = core.folders().unwrap();
+        let legacy = folders.iter().find(|f| f.id == "legacy-id").unwrap();
+        assert_eq!(legacy.name, "Legacy");
+        assert_eq!(legacy.color, None);
+        assert_eq!(legacy.icon, None);
     }
 }

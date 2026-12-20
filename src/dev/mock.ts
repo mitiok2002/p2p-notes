@@ -34,8 +34,8 @@ const noteUpdated = (id: string, doc: LoroDoc) => {
 
 const notes = new Map<string, { row: NoteRow; doc: LoroDoc }>();
 const folders: Folder[] = [
-  { id: "f1", name: "Работа", parent_id: "", created_at: Date.now() - 86400_000 },
-  { id: "f2", name: "Проекты", parent_id: "f1", created_at: Date.now() - 43200_000 },
+  { id: "f1", name: "Работа", parent_id: "", created_at: Date.now() - 86400_000, color: "#3b82f6", icon: "briefcase" },
+  { id: "f2", name: "Проекты", parent_id: "f1", created_at: Date.now() - 43200_000, color: "#06b6d4", icon: "compass" },
 ];
 const blobs = new Map<string, Uint8Array>();
 const pdfTexts = new Map<string, string>();
@@ -778,9 +778,33 @@ mockIPC(async (cmd, args: any) => {
 
     case "create_folder": {
       const id = crypto.randomUUID();
-      folders.push({ id, name: args.name, parent_id: args.parentId ?? "", created_at: Date.now() });
+      const color = typeof args.color === "string" && args.color.trim() ? args.color.trim() : null;
+      const icon = typeof args.icon === "string" && args.icon.trim() ? args.icon.trim() : null;
+      folders.push({ id, name: args.name, parent_id: args.parentId ?? "", created_at: Date.now(), color, icon });
       changed();
       return id;
+    }
+
+    case "update_folder": {
+      const f = folders.find((x) => x.id === args.id);
+      if (!f) throw new Error("folder not found");
+      if (typeof args.name === "string") {
+        const name = args.name.trim();
+        if (!name) throw new Error("folder name cannot be empty");
+        f.name = name;
+      }
+      if (args.clearColor) {
+        f.color = null;
+      } else if (args.color !== undefined) {
+        f.color = typeof args.color === "string" && args.color.trim() ? args.color.trim() : null;
+      }
+      if (args.clearIcon) {
+        f.icon = null;
+      } else if (args.icon !== undefined) {
+        f.icon = typeof args.icon === "string" && args.icon.trim() ? args.icon.trim() : null;
+      }
+      changed();
+      return null;
     }
 
     case "rename_folder":

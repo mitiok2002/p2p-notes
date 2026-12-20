@@ -40,6 +40,7 @@
   import VaultGate from "./components/VaultGate.svelte";
   import VaultSettings from "./components/VaultSettings.svelte";
   import SettingsModal from "./components/SettingsModal.svelte";
+  import FolderSheet from "./components/FolderSheet.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import VoiceHud from "./components/VoiceHud.svelte";
   import VoiceModelDialog from "./components/VoiceModelDialog.svelte";
@@ -75,8 +76,14 @@
   let pairedDevicesCount = $state(0);
   let onlineDevicesCount = $state(0);
   let tasksTick = $state(0);
+  let tasksAddTrigger = $state(0);
   let openTasksCount = $state(0);
+  let trashCount = $state(0);
   let settingsOpen = $state(false);
+  let settingsSubView = $state<"main" | "devices">("main");
+  let folderSheetOpen = $state(false);
+  let editingFolder = $state<Folder | null>(null);
+  let folderInitialParent = $state("");
   let pendingVoiceResult = $state<{ id: string; result: VoiceResult; mode: "new" | "append" } | null>(null);
   let lastOpenedNoteId: string | null = null;
   let lastOpenedVaultNoteId: string | null = null;
@@ -99,6 +106,7 @@
         voiceState.status !== "idle" ||
           voiceState.modelDialogOpen ||
           confirmState.current ||
+          folderSheetOpen ||
           settingsOpen ||
           drawerOpen ||
           (pane === "editor" && selected !== null) ||
@@ -132,12 +140,30 @@
     refreshTags();
     refreshVault();
     refreshTasksCount();
+    refreshTrashCount();
     refreshDevicesCount();
     refreshVoiceModels();
     api.info().then(
       (i) => (info = i),
       () => {},
     );
+  }
+
+  function closeSettings() {
+    settingsOpen = false;
+    settingsSubView = "main";
+  }
+
+  function openCreateFolder(parentId = "") {
+    editingFolder = null;
+    folderInitialParent = parentId;
+    folderSheetOpen = true;
+  }
+
+  function openEditFolder(folder: Folder) {
+    editingFolder = folder;
+    folderInitialParent = folder.parent_id ?? "";
+    folderSheetOpen = true;
   }
 
   async function refreshNotes() {
@@ -200,6 +226,15 @@
     }
   }
 
+  async function refreshTrashCount() {
+    try {
+      const list = await api.listNotes(null, null, true, false, null);
+      trashCount = list.length;
+    } catch {
+      // ignore
+    }
+  }
+
   async function refreshDevicesCount() {
     try {
       const list = await api.devices();
@@ -225,6 +260,7 @@
       refreshFolders();
       refreshTags();
       refreshTasksCount();
+      refreshTrashCount();
     }, 300);
   }
 
@@ -238,6 +274,7 @@
       refreshFolders();
       refreshTags();
       refreshTasksCount();
+      refreshTrashCount();
     }
   });
 
@@ -362,6 +399,7 @@
     refreshFolders();
     refreshTags();
     refreshTasksCount();
+    refreshTrashCount();
     refreshDevicesCount();
     const devicesTimer = setInterval(refreshDevicesCount, 15_000);
     const un = onCoreEvent((e) => {
@@ -467,8 +505,16 @@
       settleConfirm(false);
       return;
     }
+    if (folderSheetOpen) {
+      folderSheetOpen = false;
+      return;
+    }
     if (settingsOpen) {
-      settingsOpen = false;
+      if (settingsSubView === "devices") {
+        settingsSubView = "main";
+        return;
+      }
+      closeSettings();
       return;
     }
     const openDialog = document.querySelector("dialog[open]");
@@ -925,6 +971,7 @@
         {folders}
         {tags}
         {openTasksCount}
+        {trashCount}
         {pairedDevicesCount}
         {onlineDevicesCount}
         {view}
@@ -935,11 +982,14 @@
         onselect={selectView}
         onselectTag={selectTag}
         onopenSettings={() => (settingsOpen = true)}
+        oncreateFolder={openCreateFolder}
+        oneditFolder={openEditFolder}
         onerror={showError}
         onchanged={() => {
           refreshFolders();
           refreshNotes();
           refreshTags();
+          refreshTrashCount();
         }}
       />
     {/if}
@@ -951,6 +1001,7 @@
           showDrawerToggle={narrow || medium}
           pane={pane === "editor" ? "editor" : "list"}
           tick={tasksTick}
+          addTrigger={tasksAddTrigger}
           hasUpdate={Boolean(updater.available)}
           onopenSettings={() => (settingsOpen = true)}
           onbackToSidebar={() => (drawerOpen = true)}
@@ -1012,6 +1063,7 @@
           onopenDrawer={() => (drawerOpen = true)}
           onopenSettings={() => (settingsOpen = true)}
           onselectTag={selectTag}
+          onselectFolder={(folderId) => selectView(folderId ? { kind: "folder", id: folderId } : { kind: "all" })}
           onclearTag={() => (activeTag = null)}
         />
       {/if}
@@ -1033,7 +1085,9 @@
               status={vault}
               {narrow}
               showDrawerToggle={medium}
+              hasUpdate={Boolean(updater.available)}
               onopenDrawer={() => (drawerOpen = true)}
+              onopenSettings={() => (settingsOpen = true)}
               onback={back}
               hold={(on) => (gateHold = on)}
               onopened={async () => {
@@ -1065,8 +1119,10 @@
                   refreshNotes();
                   refreshTags();
                   refreshTasksCount();
+                  refreshTrashCount();
                 }}
                 onopenSettings={() => (settingsOpen = true)}
+                oncreateFolder={() => openCreateFolder("")}
                 onopenVault={() => selectView({ kind: "vault" })}
                 onremoved={() => {
                   if (editorReturnView) {
@@ -1078,6 +1134,7 @@
                   refreshNotes();
                   refreshTags();
                   refreshTasksCount();
+                  refreshTrashCount();
                 }}
               />
             {/key}
@@ -1118,8 +1175,14 @@
       {view}
       {openTasksCount}
       vaultOpen={vault?.unlocked ?? false}
-      {onlineDevicesCount}
+      showFab={!gateShown && view.kind !== "trash" && !(inVault && vaultTrash)}
+      voiceActive={voiceState.target === "list" && voiceState.status !== "idle"}
       onselect={selectView}
+      onnew={() => {
+        if (view.kind === "tasks") tasksAddTrigger++;
+        else newNote();
+      }}
+      onvoice={(res) => createVoiceNote(res, inVault)}
     />
   {/if}
 </div>
@@ -1143,6 +1206,7 @@
         {folders}
         {tags}
         {openTasksCount}
+        {trashCount}
         {pairedDevicesCount}
         {onlineDevicesCount}
         {view}
@@ -1163,12 +1227,21 @@
           drawerOpen = false;
           settingsOpen = true;
         }}
+        oncreateFolder={(parentId) => {
+          drawerOpen = false;
+          openCreateFolder(parentId);
+        }}
+        oneditFolder={(folder) => {
+          drawerOpen = false;
+          openEditFolder(folder);
+        }}
         oncloseDrawer={() => (drawerOpen = false)}
         onerror={showError}
         onchanged={() => {
           refreshFolders();
           refreshNotes();
           refreshTags();
+          refreshTrashCount();
         }}
       />
     </div>
@@ -1176,8 +1249,35 @@
 {/if}
 
 {#if settingsOpen}
-  <SettingsModal appVersion={info?.version} {narrow} {folders} onclose={() => (settingsOpen = false)} />
+  <SettingsModal
+    appVersion={info?.version}
+    {narrow}
+    {folders}
+    {info}
+    {devicesTick}
+    {onlineDevicesCount}
+    {pairedDevicesCount}
+    subView={settingsSubView}
+    onsubViewChange={(v) => (settingsSubView = v)}
+    onerror={showError}
+    onclose={closeSettings}
+  />
 {/if}
+
+<FolderSheet
+  open={folderSheetOpen}
+  {narrow}
+  {folders}
+  editing={editingFolder}
+  initialParentId={folderInitialParent}
+  onclose={() => (folderSheetOpen = false)}
+  onsaved={() => {
+    folderSheetOpen = false;
+    refreshFolders();
+    refreshNotes();
+  }}
+  onerror={showError}
+/>
 
 <ConfirmDialog />
 <VoiceModelDialog />
@@ -1187,7 +1287,7 @@
     class="fixed z-40 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg {narrow
       ? 'inset-x-3'
       : 'right-4 max-w-sm'}"
-    style="bottom: calc(0.75rem + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
+    style="bottom: calc(0.75rem + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
     role="status"
   >
     <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>
@@ -1219,7 +1319,7 @@
   {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
     class="fixed left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg border px-4 py-2 text-sm shadow-lg"
-    style="bottom: calc({hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
+    style="bottom: calc({hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
     role="status"
   >
     {toastText}
@@ -1232,7 +1332,7 @@
   {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
     class="fixed left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2 text-sm shadow-lg"
-    style="bottom: calc({toastText && hasNarrowBanner ? '7.5rem' : toastText || hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--danger-solid); color: var(--danger-fg)"
+    style="bottom: calc({toastText && hasNarrowBanner ? '7.5rem' : toastText || hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--danger-solid); color: var(--danger-fg)"
     role="alert"
   >
     <span class="min-w-0 flex-1">{error}</span>

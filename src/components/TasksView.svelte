@@ -11,6 +11,7 @@
     Menu,
     Pencil,
     Plus,
+    Search,
     Settings,
     Trash2,
     X,
@@ -30,6 +31,7 @@
     pane = "list",
     tick = 0,
     hasUpdate = false,
+    addTrigger = 0,
     onbackToSidebar,
     onopenDetail,
     onbackToList,
@@ -43,6 +45,7 @@
     pane?: "list" | "editor";
     tick?: number;
     hasUpdate?: boolean;
+    addTrigger?: number;
     onbackToSidebar?: () => void;
     onopenDetail?: () => void;
     onbackToList?: () => void;
@@ -79,6 +82,35 @@
   // Completed drawer
   let completedOpen = $state(false);
   let clearConfirm = $state<{ message: string; action: () => Promise<void> } | null>(null);
+
+  // Mobile collapsing header & local search state
+  let scrollEl = $state<HTMLDivElement | null>(null);
+  let scrolled = $state(false);
+  let searchOpen = $state(false);
+  let searchQuery = $state("");
+  let searchInputEl = $state<HTMLInputElement | null>(null);
+  let addInputEl = $state<HTMLInputElement | null>(null);
+  let lastAddTrigger = 0;
+
+  $effect(() => {
+    if (addTrigger > 0 && addTrigger !== lastAddTrigger) {
+      lastAddTrigger = addTrigger;
+      if (scrollEl) scrollEl.scrollTop = 0;
+      queueMicrotask(() => {
+        addInputEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+        addInputEl?.focus();
+      });
+    }
+  });
+
+  function toggleSearch() {
+    searchOpen = !searchOpen;
+    if (searchOpen) {
+      queueMicrotask(() => searchInputEl?.focus());
+    } else if (searchQuery) {
+      searchQuery = "";
+    }
+  }
 
   const today = $derived(todayIso());
   const tomorrow = $derived(todayIso(1));
@@ -198,22 +230,34 @@
       : null,
   );
 
+  const totalOpenCount = $derived(allUnified.filter((x) => !x.done).length);
+  const normSearch = $derived(searchQuery.trim().toLowerCase());
+  const filteredUnified = $derived(
+    narrow && normSearch
+      ? allUnified.filter(
+          (x) =>
+            x.text.toLowerCase().includes(normSearch) ||
+            (x.kind === "note" && x.noteTitle.toLowerCase().includes(normSearch)),
+        )
+      : allUnified,
+  );
+
   // Active & Completed rows for current section
   type TaskGroup = { key: string; label: string; tone?: "danger" | "accent"; items: UnifiedTask[] };
 
   const sectionData = $derived.by<{ groups: TaskGroup[]; completed: UnifiedTask[]; emptyText: string }>(() => {
     if (section.kind === "today") {
-      const relevant = allUnified.filter((x) => x.due !== null && x.due <= today);
+      const relevant = filteredUnified.filter((x) => x.due !== null && x.due <= today);
       const overdue = relevant.filter((x) => !x.done && x.due! < today);
       const dueToday = relevant.filter((x) => !x.done && x.due! === today);
       const completed = relevant.filter((x) => x.done);
       const groups: TaskGroup[] = [];
       if (overdue.length) groups.push({ key: "overdue", label: t("tasks.overdue"), tone: "danger", items: overdue });
       if (dueToday.length) groups.push({ key: "today", label: t("tasks.today"), tone: "accent", items: dueToday });
-      return { groups, completed, emptyText: t("tasks.emptyToday") };
+      return { groups, completed, emptyText: normSearch && narrow ? t("list.nothingFound") : t("tasks.emptyToday") };
     }
     if (section.kind === "upcoming") {
-      const relevant = allUnified.filter((x) => x.due !== null && x.due > today);
+      const relevant = filteredUnified.filter((x) => x.due !== null && x.due > today);
       const tmrw = relevant.filter((x) => !x.done && x.due === tomorrow);
       const later = relevant
         .filter((x) => !x.done && x.due! > tomorrow)
@@ -222,27 +266,27 @@
       const groups: TaskGroup[] = [];
       if (tmrw.length) groups.push({ key: "tomorrow", label: t("tasks.tomorrow"), tone: "accent", items: tmrw });
       if (later.length) groups.push({ key: "later", label: t("tasks.later"), items: later });
-      return { groups, completed, emptyText: t("tasks.emptyUpcoming") };
+      return { groups, completed, emptyText: normSearch && narrow ? t("list.nothingFound") : t("tasks.emptyUpcoming") };
     }
     if (section.kind === "inbox") {
-      const relevant = allUnified.filter((x) => x.kind === "quick");
+      const relevant = filteredUnified.filter((x) => x.kind === "quick");
       const active = relevant.filter((x) => !x.done);
       const completed = relevant.filter((x) => x.done);
       return {
         groups: active.length ? [{ key: "inbox", label: "", items: active }] : [],
         completed,
-        emptyText: t("tasks.emptyInbox"),
+        emptyText: normSearch && narrow ? t("list.nothingFound") : t("tasks.emptyInbox"),
       };
     }
     const nl = selectedChecklist;
     if (!nl) return { groups: [], completed: [], emptyText: t("tasks.emptyList") };
-    const relevant = allUnified.filter((x) => x.kind === "note" && x.noteId === nl.note_id);
+    const relevant = filteredUnified.filter((x) => x.kind === "note" && x.noteId === nl.note_id);
     const active = relevant.filter((x) => !x.done);
     const completed = relevant.filter((x) => x.done);
     return {
       groups: active.length ? [{ key: "note", label: "", items: active }] : [],
       completed,
-      emptyText: t("tasks.emptyList"),
+      emptyText: normSearch && narrow ? t("list.nothingFound") : t("tasks.emptyList"),
     };
   });
 
@@ -512,123 +556,214 @@
   {/if}
 
   <!-- Task list & Quick-Add (unified screen on narrow, right column on desktop) -->
-  <main class="safe-top flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
-    <header class="flex h-12 shrink-0 items-center gap-2 border-b px-4" style="border-color: var(--border)">
-      {#if narrow}
-        <h1 class="min-w-0 flex-1 truncate text-base font-semibold">{t("tasks.title")}</h1>
-      {:else}
-        <h2 class="min-w-0 flex-1 truncate text-base font-semibold">{detailTitle}</h2>
-      {/if}
-      {#if section.kind === "note" && selectedChecklist}
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:opacity-90"
-          style="border-color: var(--border); background: var(--bg-list)"
-          onclick={() => onopenNote(selectedChecklist.note_id, selectedChecklist.folder_id)}
-        >
-          <ExternalLink size={13} />
-          <span>{t("tasks.openNote")}</span>
-        </button>
-      {/if}
-      {#if narrow && onopenSettings}
-        <button
-          type="button"
-          class="icon-btn relative"
-          aria-label={t("sidebar.settings")}
-          title={t("sidebar.settings")}
-          onclick={onopenSettings}
-        >
-          <Settings size={18} />
-          {#if hasUpdate}
-            <span class="update-dot" aria-hidden="true"></span>
-          {/if}
-        </button>
-      {/if}
-    </header>
-
+  <main
+    class="relative flex min-w-0 flex-1 flex-col {narrow ? '' : 'safe-top'}"
+    style="background: {narrow ? 'var(--bg-list)' : 'var(--bg)'}"
+  >
     {#if narrow}
+      <!-- Sticky Top Bar: ONLY Search & Settings circles -->
       <div
-        class="section-strip flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-3 py-2"
-        style="border-color: var(--border); background: var(--bg-list)"
-        role="group"
-        aria-label={t("tasks.title")}
+        class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-all duration-200"
+        class:np-sticky-blur={scrolled || searchOpen}
+        style="padding-top: calc(var(--safe-top) + 6px); background: {scrolled || searchOpen ? 'var(--np-blur-grad)' : 'transparent'};"
       >
-        <button
-          type="button"
-          class="sec-chip"
-          class:active={section.kind === "today"}
-          class:danger={overdueCount > 0}
-          aria-pressed={section.kind === "today"}
-          onclick={() => selectSection({ kind: "today" })}
-        >
-          <Calendar size={13} />
-          <span>{t("tasks.today")}</span>
-          {#if todayCount > 0}
-            <span class="chip-count tabular-nums">{todayCount}</span>
-          {/if}
-        </button>
+        <div class="flex h-11 items-center justify-between gap-2">
+          <h2
+            class="truncate text-lg font-bold tracking-tight transition-all duration-200 {scrolled || searchOpen
+              ? 'translate-y-0 opacity-100'
+              : 'pointer-events-none translate-y-1 opacity-0'}"
+          >
+            {t("tasks.title")}
+          </h2>
 
-        <button
-          type="button"
-          class="sec-chip"
-          class:active={section.kind === "inbox"}
-          aria-pressed={section.kind === "inbox"}
-          onclick={() => selectSection({ kind: "inbox" })}
-        >
-          <Inbox size={13} />
-          <span>{t("tasks.inbox")}</span>
-          {#if inboxCount > 0}
-            <span class="chip-count tabular-nums">{inboxCount}</span>
-          {/if}
-        </button>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              class="np-circle-btn"
+              class:search-active={searchOpen}
+              aria-label={t("common.search")}
+              aria-expanded={searchOpen}
+              onclick={toggleSearch}
+            >
+              {#if searchOpen}
+                <X size={17} />
+              {:else}
+                <Search size={18} />
+              {/if}
+            </button>
+            {#if onopenSettings}
+              <button
+                type="button"
+                class="np-circle-btn relative"
+                aria-label={t("sidebar.settings")}
+                title={t("sidebar.settings")}
+                onclick={onopenSettings}
+              >
+                <Settings size={18} />
+                {#if hasUpdate}
+                  <span class="update-dot m-dot" aria-hidden="true"></span>
+                {/if}
+              </button>
+            {/if}
+          </div>
+        </div>
 
-        <button
-          type="button"
-          class="sec-chip"
-          class:active={section.kind === "upcoming"}
-          aria-pressed={section.kind === "upcoming"}
-          onclick={() => selectSection({ kind: "upcoming" })}
-        >
-          <CalendarClock size={13} />
-          <span>{t("tasks.upcoming")}</span>
-          {#if upcomingCount > 0}
-            <span class="chip-count tabular-nums">{upcomingCount}</span>
-          {/if}
-        </button>
-
-        {#each sortedChecklists as nl (nl.note_id)}
-          {@const isNoteActive = section.kind === "note" && section.noteId === nl.note_id}
+        {#if searchOpen}
+          <div class="np-pop-anim mt-2">
+            <div
+              class="flex h-10 items-center gap-2 rounded-full px-3.5"
+              style="background: var(--bg-card); box-shadow: var(--np-btn-shadow);"
+            >
+              <Search size={15} class="shrink-0" style="color: var(--fg-dim)" />
+              <input
+                bind:this={searchInputEl}
+                type="text"
+                class="flex-1 bg-transparent text-sm outline-none"
+                style="color: var(--fg)"
+                placeholder={t("common.search")}
+                aria-label={t("common.search")}
+                bind:value={searchQuery}
+              />
+              {#if searchQuery}
+                <button
+                  type="button"
+                  class="inline-flex h-6 w-6 items-center justify-center rounded-full opacity-70 hover:opacity-100"
+                  aria-label={t("common.clear")}
+                  onclick={() => (searchQuery = "")}
+                >
+                  <X size={13} />
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {:else}
+      <header class="flex h-12 shrink-0 items-center gap-2 border-b px-4" style="border-color: var(--border)">
+        <h2 class="min-w-0 flex-1 truncate text-base font-semibold">{detailTitle}</h2>
+        {#if section.kind === "note" && selectedChecklist}
           <button
             type="button"
-            class="sec-chip"
-            class:active={isNoteActive}
-            aria-pressed={isNoteActive}
-            onclick={() => selectSection({ kind: "note", noteId: nl.note_id })}
+            class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:opacity-90"
+            style="border-color: var(--border); background: var(--bg-list)"
+            onclick={() => onopenNote(selectedChecklist.note_id, selectedChecklist.folder_id)}
           >
-            <FileText size={13} />
-            <span class="max-w-[140px] truncate">{nl.note_title || t("common.untitled")}</span>
-            {#if nl.openCount > 0}
-              <span class="chip-count tabular-nums">{nl.openCount}</span>
-            {/if}
+            <ExternalLink size={13} />
+            <span>{t("tasks.openNote")}</span>
           </button>
-        {/each}
-
-        <button
-          type="button"
-          class="sec-chip"
-          style="color: var(--accent-strong)"
-          onclick={() => (creatingList = true)}
-        >
-          {t("tasks.newList")}
-        </button>
-      </div>
+        {/if}
+      </header>
     {/if}
 
-    <div class="min-h-0 flex-1 overflow-y-auto">
+    <div
+      bind:this={scrollEl}
+      class="min-h-0 flex-1 overflow-y-auto {narrow ? 'no-scrollbar' : ''}"
+      onscroll={() => {
+        if (narrow) scrolled = (scrollEl?.scrollTop ?? 0) > 36;
+      }}
+    >
       <div
-        class="mx-auto flex max-w-2xl flex-col gap-4 px-3 pt-4 sm:px-5 {narrow ? 'pb-16' : ''}"
-        style={narrow ? "padding-bottom: calc(4.5rem + var(--safe-bottom))" : "padding-bottom: calc(1.25rem + var(--safe-bottom))"}
+        class="mx-auto flex max-w-2xl flex-col gap-4 {narrow ? 'px-4' : 'px-3 pt-4 sm:px-5'}"
+        style={narrow
+          ? `padding-top: calc(var(--safe-top) + ${searchOpen ? "106px" : "58px"}); padding-bottom: calc(6.5rem + var(--safe-bottom));`
+          : "padding-bottom: calc(1.25rem + var(--safe-bottom))"}
       >
+        {#if narrow}
+          <!-- Large collapsing header -->
+          <div class="px-0.5">
+            <h1 class="text-[32px] leading-tight font-bold tracking-tight">{t("tasks.title")}</h1>
+          </div>
+
+          <!-- Horizontal filter pills styled like Notes folder pills -->
+          <div
+            class="no-scrollbar -mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1"
+            role="group"
+            aria-label={t("tasks.title")}
+          >
+            <button
+              type="button"
+              class="m-filter-pill"
+              class:active={section.kind === "today"}
+              class:danger={overdueCount > 0}
+              aria-pressed={section.kind === "today"}
+              onclick={() => selectSection({ kind: "today" })}
+            >
+              <Calendar size={14} />
+              <span>{t("tasks.today")}</span>
+              {#if todayCount > 0}
+                <span class="chip-count tabular-nums">{todayCount}</span>
+              {/if}
+            </button>
+
+            <button
+              type="button"
+              class="m-filter-pill"
+              class:active={section.kind === "upcoming"}
+              aria-pressed={section.kind === "upcoming"}
+              onclick={() => selectSection({ kind: "upcoming" })}
+            >
+              <CalendarClock size={14} />
+              <span>{t("tasks.upcoming")}</span>
+              {#if upcomingCount > 0}
+                <span class="chip-count tabular-nums">{upcomingCount}</span>
+              {/if}
+            </button>
+
+            <button
+              type="button"
+              class="m-filter-pill"
+              class:active={section.kind === "inbox"}
+              aria-pressed={section.kind === "inbox"}
+              onclick={() => selectSection({ kind: "inbox" })}
+            >
+              <Inbox size={14} />
+              <span>{t("tasks.inbox")}</span>
+              {#if inboxCount > 0}
+                <span class="chip-count tabular-nums">{inboxCount}</span>
+              {/if}
+            </button>
+
+            {#each sortedChecklists as nl (nl.note_id)}
+              {@const isNoteActive = section.kind === "note" && section.noteId === nl.note_id}
+              <button
+                type="button"
+                class="m-filter-pill"
+                class:active={isNoteActive}
+                aria-pressed={isNoteActive}
+                onclick={() => selectSection({ kind: "note", noteId: nl.note_id })}
+              >
+                <FileText size={14} />
+                <span class="max-w-[140px] truncate">{nl.note_title || t("common.untitled")}</span>
+                {#if nl.openCount > 0}
+                  <span class="chip-count tabular-nums">{nl.openCount}</span>
+                {/if}
+              </button>
+            {/each}
+
+            <button
+              type="button"
+              class="m-filter-pill"
+              style="color: var(--accent-strong)"
+              onclick={() => (creatingList = true)}
+            >
+              {t("tasks.newList")}
+            </button>
+          </div>
+
+          {#if section.kind === "note" && selectedChecklist}
+            <div class="flex justify-end">
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium"
+                style="background: var(--bg-card); color: var(--sel-fg); box-shadow: 0 1px 2px rgba(15,45,45,0.06);"
+                onclick={() => onopenNote(selectedChecklist.note_id, selectedChecklist.folder_id)}
+              >
+                <ExternalLink size={12} />
+                <span>{t("tasks.openNote")}</span>
+              </button>
+            </div>
+          {/if}
+        {/if}
         {#if narrow && creatingList}
           <input
             class="w-full rounded-xl border px-3 py-2 text-sm outline-none"
@@ -653,8 +788,10 @@
 
         <!-- Quick-Add Bar -->
         <form
-          class="relative flex flex-wrap items-center gap-2 rounded-xl border p-2 shadow-xs"
-          style="border-color: var(--border); background: var(--bg-list)"
+          class="relative flex flex-wrap items-center gap-2 {narrow ? 'rounded-[18px] p-2.5' : 'rounded-xl border p-2 shadow-xs'}"
+          style={narrow
+            ? "background: var(--bg-card); box-shadow: 0 1px 3px rgba(15, 45, 45, 0.05);"
+            : "border-color: var(--border); background: var(--bg-list)"}
           onsubmit={(e) => {
             e.preventDefault();
             submitNewTask();
@@ -662,6 +799,7 @@
         >
           <Plus size={16} class="ml-1 shrink-0" style="color: var(--accent-strong)" />
           <input
+            bind:this={addInputEl}
             class="np-editor-body min-w-[140px] flex-1 bg-transparent text-sm outline-none"
             placeholder={t("tasks.addPlaceholder")}
             aria-label={t("tasks.addPlaceholder")}
@@ -704,9 +842,14 @@
                   {grp.label} ({grp.items.length})
                 </h3>
               {/if}
-              <ul class="task-card" style="border-color: var(--border); background: var(--bg-list)">
+              <ul
+                class={narrow ? "m-task-list" : "task-card"}
+                style={narrow
+                  ? "background: var(--bg-card);"
+                  : "border-color: var(--border); background: var(--bg-list)"}
+              >
                 {#each grp.items as item (item.key)}
-                  <li class="task-row">
+                  <li class="task-row" class:m-task-row={narrow}>
                     <button
                       type="button"
                       role="checkbox"
@@ -714,6 +857,7 @@
                       aria-label={t("tasks.toggleTask")}
                       aria-describedby="task-text-{item.key}"
                       class="check-box"
+                      class:circle={narrow}
                       class:checked={item.done}
                       onclick={() => toggleItem(item)}
                     >
@@ -763,7 +907,7 @@
                             title={item.noteTitle}
                             onclick={() => onopenNote(item.noteId, item.folderId)}
                           >
-                            {item.noteTitle}
+                            {narrow ? `↗ ${item.noteTitle}` : item.noteTitle}
                           </button>
                         {/if}
 
@@ -843,9 +987,14 @@
               </div>
 
               {#if completedOpen}
-                <ul class="task-card opacity-75" style="border-color: var(--border); background: var(--bg-list)">
+                <ul
+                  class="{narrow ? 'm-task-list' : 'task-card'} opacity-75"
+                  style={narrow
+                    ? "background: var(--bg-card);"
+                    : "border-color: var(--border); background: var(--bg-list)"}
+                >
                   {#each sectionData.completed as item (item.key)}
-                    <li class="task-row">
+                    <li class="task-row" class:m-task-row={narrow}>
                       <button
                         type="button"
                         role="checkbox"
@@ -853,6 +1002,7 @@
                         aria-label={t("tasks.toggleTask")}
                         aria-describedby="task-text-{item.key}"
                         class="check-box checked"
+                        class:circle={narrow}
                         onclick={() => toggleItem(item)}
                       >
                         <Check size={12} strokeWidth={3} />
@@ -874,7 +1024,7 @@
                                 title={item.noteTitle}
                                 onclick={() => onopenNote(item.noteId, item.folderId)}
                               >
-                                {item.noteTitle}
+                                {narrow ? `↗ ${item.noteTitle}` : item.noteTitle}
                               </button>
                             {/if}
                             {#if item.kind === "quick"}
@@ -956,42 +1106,55 @@
     border-radius: 9999px;
     background: var(--accent);
   }
-  .section-strip {
-    scrollbar-width: none;
+  .update-dot.m-dot {
+    top: 7px;
+    right: 7px;
   }
-  .section-strip::-webkit-scrollbar {
-    display: none;
+  .search-active {
+    color: var(--accent-strong);
   }
-  .sec-chip {
+  .m-filter-pill {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    flex: none;
-    min-height: 32px;
-    padding: 0.22rem 0.65rem;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    gap: 6px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 9999px;
+    background: var(--bg-card);
     color: var(--fg);
-    font-size: 0.78rem;
+    font-size: 13px;
+    font-weight: 500;
     white-space: nowrap;
+    flex-shrink: 0;
+    box-shadow: 0 1px 3px rgba(15, 45, 45, 0.06);
+    transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
   }
-  .sec-chip:hover {
-    background: var(--bg-hover);
+  .m-filter-pill:active {
+    transform: scale(0.96);
   }
-  .sec-chip.active {
-    border-color: var(--accent);
+  .m-filter-pill.active {
     background: var(--bg-sel);
     color: var(--sel-fg);
-    font-weight: 500;
+    font-weight: 600;
   }
-  .sec-chip.danger {
-    border-color: var(--danger);
+  .m-filter-pill.danger:not(.active) {
     background: var(--danger-soft);
     color: var(--danger-soft-fg);
   }
-  .sec-chip.danger.active {
-    font-weight: 600;
+  .m-task-list {
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 1px 3px rgba(15, 45, 45, 0.05);
+  }
+  .task-row.m-task-row {
+    padding: 12px 15px;
+    gap: 12px;
+  }
+  .check-box.circle {
+    width: 22px;
+    height: 22px;
+    margin-top: 0;
+    border-radius: 9999px;
   }
   .chip-count {
     font-size: 0.7rem;

@@ -16,6 +16,7 @@ class MainActivity : TauriActivity() {
   private var activeWebView: WebView? = null
   private var lastTopDp: Int = 0
   private var lastBottomDp: Int = 0
+  private var lastImeDp: Int = 0
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -39,8 +40,8 @@ class MainActivity : TauriActivity() {
       }
       ViewCompat.requestApplyInsets(contentView)
     }
-    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp) }, 300)
-    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp) }, 1000)
+    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp) }, 300)
+    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp) }, 1000)
   }
 
   override fun onResume() {
@@ -52,7 +53,7 @@ class MainActivity : TauriActivity() {
         }
         ViewCompat.requestApplyInsets(contentView)
       }
-      applyInsets(webView, lastTopDp, lastBottomDp)
+      applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp)
     }
   }
 
@@ -64,15 +65,19 @@ class MainActivity : TauriActivity() {
     val bottomInsets = windowInsets.getInsets(
       WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
     )
+    val imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
     lastTopDp = round(topInsets.top / density).toInt()
     lastBottomDp = round(bottomInsets.bottom / density).toInt()
-    applyInsets(webView, lastTopDp, lastBottomDp)
+    lastImeDp = round(imeInsets.bottom / density).toInt()
+    applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp)
   }
 
-  private fun applyInsets(webView: WebView, topDp: Int, bottomDp: Int) {
+  private fun applyInsets(webView: WebView, topDp: Int, bottomDp: Int, imeDp: Int) {
     webView.evaluateJavascript(
       "document.documentElement.style.setProperty('--native-inset-top', '${topDp}px');" +
-        "document.documentElement.style.setProperty('--native-inset-bottom', '${bottomDp}px');",
+        "document.documentElement.style.setProperty('--native-inset-bottom', '${bottomDp}px');" +
+        "document.documentElement.style.setProperty('--native-ime-bottom', '${imeDp}px');" +
+        "window.dispatchEvent(new CustomEvent('notes-ime-change', { detail: { height: ${imeDp} } }));",
       null
     )
   }

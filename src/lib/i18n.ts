@@ -47,6 +47,17 @@ const ru = {
   "sidebar.collapseFolder": "Свернуть папку",
   "sidebar.folderActions": "Действия с папкой",
 
+  // FolderSheet
+  "folder.newTitle": "Новая папка",
+  "folder.editTitle": "Настроить папку",
+  "folder.editAction": "Настроить",
+  "folder.namePlaceholder": "Название папки",
+  "folder.parentLabel": "Родительская папка",
+  "folder.rootLevel": "Корневой уровень",
+  "folder.chooseColor": "Выберите цвет",
+  "folder.chooseIcon": "Выберите значок",
+  "folder.save": "Сохранить",
+
   // Navigation
   "nav.notes": "Заметки",
   "nav.folders": "Папки",
@@ -89,6 +100,16 @@ const ru = {
   "editor.bulletList": "Список",
   "editor.orderedList": "Нумерованный список",
   "editor.taskList": "Чек-лист",
+  "editor.strike": "Зачёркнутый",
+  "editor.textStyle": "Текст и стиль",
+  "editor.normalText": "Обычный",
+  "editor.lists": "Списки",
+  "editor.blocks": "Блоки",
+  "editor.insert": "Вставить",
+  "editor.hideKeyboard": "Скрыть клавиатуру",
+  "editor.attachFile": "Файл",
+  "editor.attachPhoto": "Фото",
+  "editor.attachPdf": "PDF",
   "editor.link": "Ссылка",
   "editor.quote": "Цитата",
   "editor.inlineCode": "Встроенный код",
@@ -208,6 +229,10 @@ const ru = {
   "settings.previewCap": "Предпросмотр заметки",
   "settings.previewTitle": "Заголовок заметки",
   "settings.previewBody": "Спокойный шрифт для длинных мыслей, списков дел и фрагментов кода.",
+  "settings.devicesRow": "Устройства",
+  "settings.devicesOnline": "в сети",
+  "settings.devicesCount": "{n} устройств",
+  "settings.devicesLocal": "Только на этом устройстве",
 
   // Updates
   "update.section": "Обновления",
@@ -311,6 +336,8 @@ const ru = {
   "vault.minLenHint": "Минимум 8 символов",
   "vault.showPassword": "Показать пароль",
   "vault.hidePassword": "Скрыть пароль",
+  "vault.screenProtection": "Защита экрана (FLAG_SECURE)",
+  "vault.lockBtn": "Заблокировать",
 
   // VaultSettings
   "vset.title": "Настройки сейфа",
@@ -582,6 +609,17 @@ const en: Record<I18nKey, string> = {
   "sidebar.collapseFolder": "Collapse folder",
   "sidebar.folderActions": "Folder actions",
 
+  // FolderSheet
+  "folder.newTitle": "New folder",
+  "folder.editTitle": "Customize folder",
+  "folder.editAction": "Customize",
+  "folder.namePlaceholder": "Folder name",
+  "folder.parentLabel": "Parent folder",
+  "folder.rootLevel": "Top level",
+  "folder.chooseColor": "Choose color",
+  "folder.chooseIcon": "Choose icon",
+  "folder.save": "Save",
+
   // Navigation
   "nav.notes": "Notes",
   "nav.folders": "Folders",
@@ -624,6 +662,16 @@ const en: Record<I18nKey, string> = {
   "editor.bulletList": "Bullet list",
   "editor.orderedList": "Numbered list",
   "editor.taskList": "Checklist",
+  "editor.strike": "Strikethrough",
+  "editor.textStyle": "Text & style",
+  "editor.normalText": "Normal",
+  "editor.lists": "Lists",
+  "editor.blocks": "Blocks",
+  "editor.insert": "Insert",
+  "editor.hideKeyboard": "Hide keyboard",
+  "editor.attachFile": "File",
+  "editor.attachPhoto": "Photo",
+  "editor.attachPdf": "PDF",
   "editor.link": "Link",
   "editor.quote": "Quote",
   "editor.inlineCode": "Inline code",
@@ -743,6 +791,10 @@ const en: Record<I18nKey, string> = {
   "settings.previewCap": "Note preview",
   "settings.previewTitle": "Note title",
   "settings.previewBody": "A calm typeface for long-form thoughts, checklists, and code snippets.",
+  "settings.devicesRow": "Devices",
+  "settings.devicesOnline": "online",
+  "settings.devicesCount": "{n} devices",
+  "settings.devicesLocal": "Local only",
 
   // Updates
   "update.section": "Updates",
@@ -846,6 +898,8 @@ const en: Record<I18nKey, string> = {
   "vault.minLenHint": "At least 8 characters",
   "vault.showPassword": "Show password",
   "vault.hidePassword": "Hide password",
+  "vault.screenProtection": "Screen protection (FLAG_SECURE)",
+  "vault.lockBtn": "Lock",
 
   // VaultSettings
   "vset.title": "Vault Settings",
@@ -1068,7 +1122,22 @@ const en: Record<I18nKey, string> = {
   "settings.voiceFutureNote": "Local rules and filler cleanup work offline right now (0 MB). Coming next (Phase 5B / 5C): optional local LLM processing, P2P delegation to your Mac, and an optional self-hosted server.",
 };
 
+export function formatDevicesCount(n: number): string {
+  const count = Math.max(0, Math.floor(n));
+  if (resolvedLang() === "ru") {
+    const mod10 = count % 10;
+    const mod100 = count % 100;
+    if (mod10 === 1 && mod100 !== 11) return `${count} устройство`;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} устройства`;
+    return `${count} устройств`;
+  }
+  return count === 1 ? "1 device" : `${count} devices`;
+}
+
 export function t(key: I18nKey, vars?: Record<string, string | number>): string {
+  if (key === "settings.devicesCount" && vars?.n !== undefined) {
+    return formatDevicesCount(Number(vars.n));
+  }
   const lang = resolvedLang();
   let str = (lang === "ru" ? ru : en)[key] ?? ru[key];
   if (vars) {

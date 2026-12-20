@@ -160,8 +160,41 @@ fn purge_note(s: State<'_, AppState>, id: String) -> R<()> {
 }
 
 #[tauri::command]
-fn create_folder(s: State<'_, AppState>, name: String, parent_id: Option<String>) -> R<String> {
-    s.core.create_folder(name.trim(), parent_id.as_deref()).map_err(err)
+fn create_folder(
+    s: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+    color: Option<String>,
+    icon: Option<String>,
+) -> R<String> {
+    s.core
+        .create_folder(name.trim(), parent_id.as_deref(), color.as_deref(), icon.as_deref())
+        .map_err(err)
+}
+
+#[tauri::command]
+fn update_folder(
+    s: State<'_, AppState>,
+    id: String,
+    name: Option<String>,
+    color: Option<String>,
+    clear_color: Option<bool>,
+    icon: Option<String>,
+    clear_icon: Option<bool>,
+) -> R<()> {
+    let color_opt = if clear_color == Some(true) {
+        Some(None)
+    } else {
+        color.as_deref().map(Some)
+    };
+    let icon_opt = if clear_icon == Some(true) {
+        Some(None)
+    } else {
+        icon.as_deref().map(Some)
+    };
+    s.core
+        .update_folder(&id, name.as_deref(), color_opt, icon_opt)
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -824,6 +857,7 @@ pub fn run() {
             restore_note,
             purge_note,
             create_folder,
+            update_folder,
             move_folder,
             rename_folder,
             delete_folder,

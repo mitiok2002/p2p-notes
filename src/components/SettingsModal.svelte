@@ -6,6 +6,7 @@
     ChevronRight,
     Download,
     Folder as FolderIcon,
+    Laptop,
     Mic,
     Moon,
     Palette,
@@ -19,6 +20,7 @@
     X,
   } from "@lucide/svelte";
   import type {
+    AppInfo,
     AppendMode,
     Folder,
     RuleAction,
@@ -57,6 +59,8 @@
     testVoiceRules,
     voiceState,
   } from "../lib/voice.svelte";
+  import { sheetSwipe } from "../lib/sheetSwipe";
+  import Devices from "./Devices.svelte";
   import ModalDialog from "./ModalDialog.svelte";
   import VoiceRuleEditor from "./VoiceRuleEditor.svelte";
 
@@ -64,13 +68,57 @@
     appVersion,
     narrow = false,
     folders = [],
+    info = null,
+    devicesTick = 0,
+    onlineDevicesCount = 0,
+    pairedDevicesCount = 0,
+    subView = "main",
+    onsubViewChange,
+    onerror,
     onclose,
   }: {
     appVersion?: string;
     narrow?: boolean;
     folders?: Folder[];
+    info?: AppInfo | null;
+    devicesTick?: number;
+    onlineDevicesCount?: number;
+    pairedDevicesCount?: number;
+    subView?: "main" | "devices";
+    onsubViewChange?: (v: "main" | "devices") => void;
+    onerror?: (e: unknown) => void;
     onclose: () => void;
   } = $props();
+
+  let sheetDialogEl: HTMLDialogElement | undefined = $state();
+  let sheetDestroyed = false;
+
+  onDestroy(() => {
+    sheetDestroyed = true;
+    if (sheetDialogEl?.open) sheetDialogEl.close();
+  });
+
+  $effect(() => {
+    if (!narrow || !sheetDialogEl) return;
+    sheetDialogEl.setAttribute("closedby", "any");
+    if (!sheetDialogEl.open) sheetDialogEl.showModal();
+  });
+
+  function setSubView(v: "main" | "devices") {
+    onsubViewChange?.(v);
+  }
+
+  function handleSheetBackdropClick(e: MouseEvent) {
+    if (!sheetDialogEl?.open || e.target !== sheetDialogEl) return;
+    if (e.clientX === 0 && e.clientY === 0 && e.detail === 0) return;
+    const rect = sheetDialogEl.getBoundingClientRect();
+    const inside =
+      e.clientX >= rect.left &&
+      e.clientX <= rect.right &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom;
+    if (!inside) handleDialogClose();
+  }
 
   let notesOpen = $state(false);
   let editingRule = $state<{ rule: VoiceRule; isNew: boolean } | null>(null);
@@ -157,6 +205,10 @@
   function handleDialogClose() {
     if (voiceState.capturingHotkey) {
       voiceState.capturingHotkey = false;
+      return;
+    }
+    if (narrow && subView === "devices") {
+      setSubView("main");
       return;
     }
     onclose();
@@ -374,41 +426,53 @@
   }
 </script>
 
-<ModalDialog
-  open={true}
-  onclose={handleDialogClose}
-  titleId="settings-modal-title"
-  maxWidthClass="max-w-lg"
-  fullscreenOnNarrow={true}
-  {narrow}
-  flush={true}
->
-  <div
-    class="flex shrink-0 items-center justify-between gap-3 border-b"
-    style="background: var(--bg-elevated); border-color: var(--border); padding: {narrow
-      ? 'calc(0.85rem + var(--safe-top)) 1rem 0.85rem'
-      : '0.9rem 1rem'}"
-  >
-    <div class="min-w-0">
-      <h2 id="settings-modal-title" class="text-base font-semibold leading-tight">{t("settings.title")}</h2>
-      <p class="mt-0.5 text-xs" style="color: var(--fg-dim)">Notes P2P · v{appVersion ?? "..."}</p>
-    </div>
-    <button
-      type="button"
-      class="close-btn"
-      title={t("common.close")}
-      aria-label={t("common.close")}
-      onclick={onclose}
-    >
-      <X size={16} />
-    </button>
-  </div>
-
+{#snippet settingsContent()}
   <div
     class="settings-scroll p-4 text-sm"
     style={narrow ? "padding-bottom: calc(1.25rem + var(--safe-bottom))" : undefined}
   >
     <div class="flex flex-col gap-4">
+    {#if narrow}
+      <!-- Mobile Devices entry card -->
+      <button
+        type="button"
+        class="devices-entry-card flex w-full items-center gap-3 rounded-2xl border px-3.5 py-3 text-left transition-transform active:scale-[0.99]"
+        style="background: var(--bg-elevated); border-color: var(--border);"
+        onclick={() => setSubView("devices")}
+      >
+        <span
+          class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+          style="background: var(--accent-soft); color: var(--accent-strong);"
+        >
+          <Laptop size={18} />
+        </span>
+        <div class="min-w-0 flex-1">
+          <div class="text-[14px] font-semibold leading-snug">{t("settings.devicesRow")}</div>
+          <div class="mt-0.5 flex items-center gap-1.5 text-xs" style="color: var(--fg-dim);">
+            {#if pairedDevicesCount > 0}
+              <span
+                class="inline-block h-2 w-2 shrink-0 rounded-full"
+                style="background: {onlineDevicesCount > 0 ? 'var(--ok)' : 'var(--fg-dim)'};"
+                aria-hidden="true"
+              ></span>
+              <span class="truncate">
+                {onlineDevicesCount > 0 ? `${onlineDevicesCount} ${t("settings.devicesOnline")}` : t("devices.offline")}
+              </span>
+            {:else}
+              <span class="truncate">{t("settings.devicesLocal")}</span>
+            {/if}
+          </div>
+        </div>
+        <span
+          class="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums"
+          style="background: var(--accent-soft); color: var(--accent-strong);"
+        >
+          {t("settings.devicesCount", { n: pairedDevicesCount })}
+        </span>
+        <ChevronRight size={16} class="shrink-0" style="color: var(--fg-dim);" />
+      </button>
+    {/if}
+
     <!-- Section 1: Appearance & Language -->
     <section class="flex flex-col gap-2">
       <div class="flex items-center gap-2 px-1">
@@ -542,39 +606,39 @@
         class="overflow-hidden rounded-2xl border"
         style="background: var(--bg-elevated); border-color: var(--border)"
       >
-        <div class="flex items-center justify-between gap-3 px-3.5 py-3">
-          <div class="min-w-0">
-            <div class="text-[13.5px] font-medium leading-snug">{t("settings.voiceMode")}</div>
-            <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">
-              {narrow ? t("settings.voiceModeShortDesc") : t("settings.voiceModeDesc")}
+        {#if !narrow}
+          <div class="flex items-center justify-between gap-3 px-3.5 py-3">
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-medium leading-snug">{t("settings.voiceMode")}</div>
+              <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">
+                {t("settings.voiceModeDesc")}
+              </div>
+            </div>
+
+            <div class="font-seg shrink-0" role="radiogroup" aria-label={t("settings.voiceMode")}>
+              <button
+                type="button"
+                class="font-seg-btn"
+                class:active={prefs.voiceMode === "hold"}
+                role="radio"
+                aria-checked={prefs.voiceMode === "hold"}
+                onclick={() => setVoiceMode("hold")}
+              >
+                {t("settings.voiceModeHold")}
+              </button>
+              <button
+                type="button"
+                class="font-seg-btn"
+                class:active={prefs.voiceMode === "tap"}
+                role="radio"
+                aria-checked={prefs.voiceMode === "tap"}
+                onclick={() => setVoiceMode("tap")}
+              >
+                {t("settings.voiceModeTap")}
+              </button>
             </div>
           </div>
 
-          <div class="font-seg shrink-0" role="radiogroup" aria-label={t("settings.voiceMode")}>
-            <button
-              type="button"
-              class="font-seg-btn"
-              class:active={prefs.voiceMode === "hold"}
-              role="radio"
-              aria-checked={prefs.voiceMode === "hold"}
-              onclick={() => setVoiceMode("hold")}
-            >
-              {narrow ? t("settings.voiceModeHoldShort") : t("settings.voiceModeHold")}
-            </button>
-            <button
-              type="button"
-              class="font-seg-btn"
-              class:active={prefs.voiceMode === "tap"}
-              role="radio"
-              aria-checked={prefs.voiceMode === "tap"}
-              onclick={() => setVoiceMode("tap")}
-            >
-              {narrow ? t("settings.voiceModeTapShort") : t("settings.voiceModeTap")}
-            </button>
-          </div>
-        </div>
-
-        {#if !narrow}
           <div class="flex items-center justify-between gap-3 border-t px-3.5 py-3" style="border-color: var(--border)">
             <div class="min-w-0">
               <div class="text-[13.5px] font-medium leading-snug">{t("settings.voiceHotkey")}</div>
@@ -607,7 +671,7 @@
           </div>
         {/if}
 
-        <div class="flex items-center justify-between gap-3 border-t px-3.5 py-3" style="border-color: var(--border)">
+        <div class="flex items-center justify-between gap-3 px-3.5 py-3" class:border-t={!narrow} style="border-color: var(--border)">
           <div class="min-w-0">
             <div class="text-[13.5px] font-medium leading-snug">{t("settings.voiceAutoStop")}</div>
             <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">
@@ -1239,7 +1303,94 @@
     </section>
     </div>
   </div>
-</ModalDialog>
+{/snippet}
+
+{#if narrow}
+  <dialog
+    bind:this={sheetDialogEl}
+    class="np-dialog np-dialog-sheet"
+    aria-labelledby="settings-modal-title"
+    use:sheetSwipe={onclose}
+    oncancel={(e) => {
+      e.preventDefault();
+      handleDialogClose();
+    }}
+    onclose={() => {
+      if (!sheetDestroyed) onclose();
+    }}
+    onclick={handleSheetBackdropClick}
+  >
+    <!-- Drag handle pill -->
+    <div class="flex shrink-0 justify-center pt-2.5 pb-1" style="background: var(--bg-elevated);">
+      <span class="h-1 w-10 rounded-full opacity-35" style="background: var(--fg-dim);" aria-hidden="true"></span>
+    </div>
+
+    {#if subView === "devices"}
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden" style="background: var(--bg);">
+        <Devices
+          {info}
+          narrow={true}
+          embedded={true}
+          tick={devicesTick}
+          onback={() => setSubView("main")}
+          onerror={(e) => onerror?.(e)}
+        />
+      </div>
+    {:else}
+      <div
+        class="flex shrink-0 items-center justify-between gap-3 border-b px-4 pt-1 pb-3"
+        style="background: var(--bg-elevated); border-color: var(--border);"
+      >
+        <div class="min-w-0">
+          <h2 id="settings-modal-title" class="text-base font-semibold leading-tight">{t("settings.title")}</h2>
+          <p class="mt-0.5 text-xs" style="color: var(--fg-dim)">Notes P2P · v{appVersion ?? "..."}</p>
+        </div>
+        <button
+          type="button"
+          class="close-btn"
+          title={t("common.close")}
+          aria-label={t("common.close")}
+          onclick={onclose}
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      {@render settingsContent()}
+    {/if}
+  </dialog>
+{:else}
+  <ModalDialog
+    open={true}
+    onclose={handleDialogClose}
+    titleId="settings-modal-title"
+    maxWidthClass="max-w-lg"
+    fullscreenOnNarrow={false}
+    {narrow}
+    flush={true}
+  >
+    <div
+      class="flex shrink-0 items-center justify-between gap-3 border-b"
+      style="background: var(--bg-elevated); border-color: var(--border); padding: 0.9rem 1rem"
+    >
+      <div class="min-w-0">
+        <h2 id="settings-modal-title" class="text-base font-semibold leading-tight">{t("settings.title")}</h2>
+        <p class="mt-0.5 text-xs" style="color: var(--fg-dim)">Notes P2P · v{appVersion ?? "..."}</p>
+      </div>
+      <button
+        type="button"
+        class="close-btn"
+        title={t("common.close")}
+        aria-label={t("common.close")}
+        onclick={onclose}
+      >
+        <X size={16} />
+      </button>
+    </div>
+
+    {@render settingsContent()}
+  </ModalDialog>
+{/if}
 
 <style>
   :global(dialog.np-dialog.np-dialog-flush) {
