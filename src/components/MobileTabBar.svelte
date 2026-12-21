@@ -35,6 +35,7 @@
   const isTasksActive = $derived(view.kind === "tasks");
   const isVaultActive = $derived(view.kind === "vault");
   const inVault = $derived(view.kind === "vault");
+  const activeTabIdx = $derived(isVaultActive ? 2 : isTasksActive ? 1 : isNotesActive ? 0 : -1);
   const taskBadge = $derived(openTasksCount > 99 ? "99+" : String(openTasksCount));
 
   const voiceBusy = $derived(voiceState.status === "transcribing");
@@ -153,55 +154,58 @@
   {:else}
     <div class="flex w-full items-center justify-between gap-3">
       <nav
-        class="np-frost-pill pointer-events-auto flex items-center gap-1 rounded-full p-1.5"
+        class="np-frost-pill pointer-events-auto rounded-full p-1.5"
         aria-label={t("app.name")}
       >
-        <button
-          type="button"
-          class="dock-btn"
-          class:active={isNotesActive}
-          aria-current={isNotesActive ? "page" : undefined}
-          onclick={() => onselect({ kind: "all" })}
-        >
-          <FileText size={18} strokeWidth={isNotesActive ? 2.2 : 1.9} />
-          <span class="text-[11.5px] leading-none font-medium">{t("nav.notes")}</span>
-        </button>
+        <div class="dock-track" style="--tab-count: 3; --active-idx: {activeTabIdx};">
+          <div class="dock-indicator" class:hidden={activeTabIdx < 0} aria-hidden="true"></div>
+          <button
+            type="button"
+            class="dock-btn"
+            class:active={isNotesActive}
+            aria-current={isNotesActive ? "page" : undefined}
+            onclick={() => onselect({ kind: "all" })}
+          >
+            <FileText size={18} strokeWidth={isNotesActive ? 2.2 : 1.9} />
+            <span class="text-[11.5px] leading-none font-medium">{t("nav.notes")}</span>
+          </button>
 
-        <button
-          type="button"
-          class="dock-btn"
-          class:active={isTasksActive}
-          aria-current={isTasksActive ? "page" : undefined}
-          onclick={() => onselect({ kind: "tasks" })}
-        >
-          <span class="relative inline-flex items-center justify-center">
-            <CheckSquare size={18} strokeWidth={isTasksActive ? 2.2 : 1.9} />
-            {#if openTasksCount > 0}
-              <span
-                class="absolute -top-1.5 -right-3 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9.5px] leading-none font-semibold tabular-nums"
-                style="background: var(--accent); color: var(--accent-fg);"
-              >
-                {taskBadge}
-              </span>
+          <button
+            type="button"
+            class="dock-btn"
+            class:active={isTasksActive}
+            aria-current={isTasksActive ? "page" : undefined}
+            onclick={() => onselect({ kind: "tasks" })}
+          >
+            <span class="relative inline-flex items-center justify-center">
+              <CheckSquare size={18} strokeWidth={isTasksActive ? 2.2 : 1.9} />
+              {#if openTasksCount > 0}
+                <span
+                  class="absolute -top-1.5 -right-3 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9.5px] leading-none font-semibold tabular-nums"
+                  style="background: var(--accent); color: var(--accent-fg);"
+                >
+                  {taskBadge}
+                </span>
+              {/if}
+            </span>
+            <span class="text-[11.5px] leading-none font-medium">{t("sidebar.tasks")}</span>
+          </button>
+
+          <button
+            type="button"
+            class="dock-btn"
+            class:active={isVaultActive}
+            aria-current={isVaultActive ? "page" : undefined}
+            onclick={() => onselect({ kind: "vault" })}
+          >
+            {#if vaultOpen}
+              <LockOpen size={18} strokeWidth={isVaultActive ? 2.2 : 1.9} />
+            {:else}
+              <Lock size={18} strokeWidth={isVaultActive ? 2.2 : 1.9} />
             {/if}
-          </span>
-          <span class="text-[11.5px] leading-none font-medium">{t("sidebar.tasks")}</span>
-        </button>
-
-        <button
-          type="button"
-          class="dock-btn"
-          class:active={isVaultActive}
-          aria-current={isVaultActive ? "page" : undefined}
-          onclick={() => onselect({ kind: "vault" })}
-        >
-          {#if vaultOpen}
-            <LockOpen size={18} strokeWidth={isVaultActive ? 2.2 : 1.9} />
-          {:else}
-            <Lock size={18} strokeWidth={isVaultActive ? 2.2 : 1.9} />
-          {/if}
-          <span class="text-[11.5px] leading-none font-medium">{t("sidebar.vault")}</span>
-        </button>
+            <span class="text-[11.5px] leading-none font-medium">{t("sidebar.vault")}</span>
+          </button>
+        </div>
       </nav>
 
       {#if showFab}
@@ -234,9 +238,32 @@
 </div>
 
 <style>
+  .dock-track {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(var(--tab-count, 3), minmax(0, 1fr));
+    align-items: center;
+  }
+  .dock-indicator {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    width: calc(100% / var(--tab-count, 3));
+    border-radius: 9999px;
+    background: var(--accent-soft);
+    transform: translate3d(calc(var(--active-idx, 0) * 100%), 0, 0);
+    transition: transform 220ms var(--ease-out), opacity 160ms var(--ease-out);
+    pointer-events: none;
+  }
+  .dock-indicator.hidden {
+    opacity: 0;
+  }
   .dock-btn {
+    position: relative;
+    z-index: 1;
+    min-width: 0;
     height: 44px;
-    padding: 0 15px;
+    padding: 0 14px;
     border-radius: 9999px;
     display: flex;
     flex-direction: column;
@@ -244,7 +271,7 @@
     justify-content: center;
     gap: 2px;
     color: var(--fg-dim);
-    transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+    transition: color 140ms var(--ease-out), transform 140ms var(--ease-out);
     white-space: nowrap;
     touch-action: manipulation;
   }
@@ -252,13 +279,12 @@
     transform: scale(0.95);
   }
   .dock-btn.active {
-    background: var(--accent-soft);
     color: var(--accent-strong);
     font-weight: 600;
   }
   @media (max-width: 355px) {
     .dock-btn {
-      padding: 0 11px;
+      padding: 0 10px;
     }
   }
   .hold-ring {
@@ -271,13 +297,12 @@
     transform: scale(1.68);
   }
   .hold-ring.shrinking {
-    animation: fabShrinkToEdge 500ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+    animation: fabShrinkToEdge 500ms linear forwards;
   }
   @keyframes fabShrinkToEdge {
     0% {
       transform: scale(1.68);
       opacity: 0.28;
-      border-width: 2.5px;
     }
     70% {
       opacity: 0.88;
@@ -285,7 +310,25 @@
     100% {
       transform: scale(1);
       opacity: 1;
-      border-width: 4px;
+    }
+  }
+  @keyframes fabHoldPulseReduced {
+    0% {
+      opacity: 0.25;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dock-indicator {
+      transition: none;
+    }
+    .hold-ring {
+      transform: scale(1);
+    }
+    .hold-ring.shrinking {
+      animation: fabHoldPulseReduced 500ms linear forwards;
     }
   }
   .mic-corner-badge {

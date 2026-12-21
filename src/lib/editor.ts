@@ -9,6 +9,7 @@ import { TaskItem, TaskList, type TaskItemOptions } from "@tiptap/extension-list
 import { Placeholder } from "@tiptap/extensions";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
+import { canJoin } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
@@ -177,7 +178,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
         track.setAttribute("aria-valuenow", "0");
         const fill = document.createElement("div");
         fill.className = "audio-fill";
-        fill.style.width = "0%";
+        fill.style.transform = "scaleX(0)";
         track.append(fill);
 
         const foot = document.createElement("div");
@@ -216,7 +217,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
           const cur = Math.min(dur || el.currentTime, el.currentTime || 0);
           const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
           timeEl.textContent = `${formatAudioTime(cur)} / ${formatAudioTime(dur)}`;
-          fill.style.width = `${pct.toFixed(1)}%`;
+          fill.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
           track.setAttribute("aria-valuenow", String(Math.round(pct)));
           const playing = !el.paused && !el.ended;
           playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
@@ -770,6 +771,161 @@ function openDuePopover(
   activeDuePopover = { anchorBtn: dueBtn, close };
 }
 
+const TASK_MOVE_DELAY_MS = 240;
+const TASK_FLIP_MS = 280;
+const TASK_FLIP_EASING = "cubic-bezier(0.23, 1, 0.32, 1)";
+
+type PendingTaskMove = {
+  pos: number;
+  expectedChecked: boolean;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+type PendingTaskMoves = {
+  entries: PendingTaskMove[];
+  onTransaction: (payload: { transaction: { docChanged: boolean; mapping: { mapResult: (pos: number, assoc?: number) => { pos: number; deleted: boolean } } } }) => void;
+  onDestroy: () => void;
+};
+
+const pendingTaskMovesByEditor = new WeakMap<Editor, PendingTaskMoves>();
+const taskFlipTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
+function getPendingTaskMoves(editor: Editor): PendingTaskMoves {
+  let state = pendingTaskMovesByEditor.get(editor);
+  if (state) return state;
+
+  const entries: PendingTaskMove[] = [];
+  const onTransaction: PendingTaskMoves["onTransaction"] = ({ transaction }) => {
+    if (!transaction.docChanged || entries.length === 0) return;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      const mapped = transaction.mapping.mapResult(entry.pos, 1);
+      if (mapped.deleted) {
+        clearTimeout(entry.timer);
+        entries.splice(i, 1);
+      } else {
+        entry.pos = mapped.pos;
+      }
+    }
+  };
+  const onDestroy = () => {
+    for (const entry of entries) clearTimeout(entry.timer);
+    entries.length = 0;
+    editor.off("transaction", onTransaction);
+    editor.off("destroy", onDestroy);
+    pendingTaskMovesByEditor.delete(editor);
+  };
+
+  state = { entries, onTransaction, onDestroy };
+  editor.on("transaction", onTransaction);
+  editor.on("destroy", onDestroy);
+  pendingTaskMovesByEditor.set(editor, state);
+  return state;
+}
+
+function scheduleTaskMove(editor: Editor, pos: number, expectedChecked: boolean) {
+  if (editor.isDestroyed || !editor.isEditable) return;
+  const state = getPendingTaskMoves(editor);
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    if (state.entries[i].pos === pos) {
+      clearTimeout(state.entries[i].timer);
+      state.entries.splice(i, 1);
+    }
+  }
+  const entry: PendingTaskMove = {
+    pos,
+    expectedChecked,
+    timer: setTimeout(() => {
+      const idx = state.entries.indexOf(entry);
+      if (idx !== -1) state.entries.splice(idx, 1);
+      moveTaskItemInList(editor, entry.pos, entry.expectedChecked);
+    }, TASK_MOVE_DELAY_MS),
+  };
+  state.entries.push(entry);
+}
+
+function clearTaskFlipStyles(li: HTMLElement) {
+  li.style.transition = "";
+  li.style.transform = "";
+  li.style.willChange = "";
+  li.style.position = "";
+  li.style.zIndex = "";
+}
+
+function animateTaskListFlip(
+  ul: HTMLElement,
+  oldTops: number[],
+  itemIndex: number,
+  targetIndex: number,
+) {
+  const count = ul.children.length;
+  if (!ul.isConnected || count !== oldTops.length) return;
+
+  const animated: HTMLElement[] = [];
+  for (let newIdx = 0; newIdx < count; newIdx++) {
+    let oldIdx = newIdx;
+    if (newIdx === targetIndex) {
+      oldIdx = itemIndex;
+    } else if (itemIndex < targetIndex && newIdx >= itemIndex && newIdx < targetIndex) {
+      oldIdx = newIdx + 1;
+    } else if (itemIndex > targetIndex && newIdx > targetIndex && newIdx <= itemIndex) {
+      oldIdx = newIdx - 1;
+    }
+    if (oldIdx === newIdx) continue;
+
+    const li = ul.children[newIdx] as HTMLElement;
+    const rect = li.getBoundingClientRect();
+    if (rect.height === 0 || (oldTops[oldIdx] === 0 && rect.top > 0)) continue;
+    const dy = oldTops[oldIdx] - rect.top;
+    if (Math.abs(dy) < 1) continue;
+
+    const prevTimer = taskFlipTimers.get(li);
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+      taskFlipTimers.delete(li);
+    }
+    li.style.transition = "none";
+    li.style.transform = `translate3d(0, ${dy}px, 0)`;
+    li.style.willChange = "transform";
+    if (newIdx === targetIndex) {
+      li.style.position = "relative";
+      li.style.zIndex = "2";
+    }
+    animated.push(li);
+  }
+  if (animated.length === 0) return;
+
+  void ul.offsetHeight;
+  for (const li of animated) {
+    li.style.transition = `transform ${TASK_FLIP_MS}ms ${TASK_FLIP_EASING}`;
+    li.style.transform = "translate3d(0, 0, 0)";
+    const timer = setTimeout(() => {
+      taskFlipTimers.delete(li);
+      clearTaskFlipStyles(li);
+    }, TASK_FLIP_MS + 20);
+    taskFlipTimers.set(li, timer);
+  }
+}
+
+function findTaskListElement(editor: Editor, listPos: number, itemPos?: number): HTMLElement | null {
+  const dom = editor.view.nodeDOM(listPos);
+  if (dom instanceof HTMLElement && dom.matches('ul[data-type="taskList"]')) return dom;
+  if (typeof itemPos === "number") {
+    const itemDom = editor.view.nodeDOM(itemPos);
+    if (itemDom instanceof HTMLElement) {
+      return itemDom.closest('ul[data-type="taskList"]');
+    }
+  }
+  return null;
+}
+
 function moveTaskItemInList(editor: Editor, itemPos: number, expectedChecked: boolean) {
   if (editor.isDestroyed || !editor.isEditable) return;
   const doc = editor.state.doc;
@@ -779,45 +935,147 @@ function moveTaskItemInList(editor: Editor, itemPos: number, expectedChecked: bo
   if (Boolean(itemNode.attrs.checked) !== expectedChecked) return;
 
   const $pos = doc.resolve(itemPos);
-  if ($pos.parent.type.name !== "taskList") return;
-  const listNode = $pos.parent;
-  const childCount = listNode.childCount;
-  if (childCount <= 1) return;
+  if ($pos.parent.type.name !== "taskList" || $pos.depth < 1) return;
 
-  const itemIndex = $pos.index();
-  const itemFrom = itemPos;
-  const itemTo = itemPos + itemNode.nodeSize;
+  const listDepth = $pos.depth;
+  const container = $pos.node(listDepth - 1);
+  const containerStart = $pos.start(listDepth - 1);
+  const listIdx = $pos.index(listDepth - 1);
 
-  if (expectedChecked) {
-    if (itemIndex === childCount - 1) return;
-    const listEnd = $pos.end();
-    const tr = editor.state.tr;
-    tr.delete(itemFrom, itemTo);
-    const insertPos = tr.mapping.map(listEnd);
-    tr.insert(insertPos, itemNode);
-    editor.view.dispatch(tr);
+  // Merge immediately adjacent taskList siblings (no text/paragraph between them)
+  // so an invisible split between two <ul> nodes never traps items in the middle.
+  let startListIdx = listIdx;
+  while (startListIdx > 0 && container.child(startListIdx - 1).type.name === "taskList") {
+    startListIdx--;
+  }
+  let endListIdx = listIdx;
+  while (
+    endListIdx < container.childCount - 1 &&
+    container.child(endListIdx + 1).type.name === "taskList"
+  ) {
+    endListIdx++;
+  }
+
+  const listPositions: number[] = [];
+  const listNodes: PMNode[] = [];
+  let cursor = containerStart;
+  for (let i = 0; i <= endListIdx; i++) {
+    const child = container.child(i);
+    if (i >= startListIdx) {
+      listPositions.push(cursor);
+      listNodes.push(child);
+    }
+    cursor += child.nodeSize;
+  }
+
+  let totalItems = 0;
+  let itemGlobalIdx = 0;
+  let oldTops: number[] | null = !prefersReducedMotion() ? [] : null;
+  for (let k = 0; k < listNodes.length; k++) {
+    const ln = listNodes[k];
+    if (startListIdx + k === listIdx) {
+      itemGlobalIdx = totalItems + $pos.index();
+    }
+    totalItems += ln.childCount;
+    if (oldTops) {
+      const ul = findTaskListElement(
+        editor,
+        listPositions[k],
+        startListIdx + k === listIdx ? itemPos : undefined,
+      );
+      if (!ul || ul.children.length !== ln.childCount) {
+        oldTops = null;
+      } else {
+        for (const el of Array.from(ul.children)) {
+          oldTops.push(el.getBoundingClientRect().top);
+        }
+      }
+    }
+  }
+  if (totalItems <= 1) return;
+
+  const tr = editor.state.tr;
+  let joinedAny = false;
+  for (let k = listPositions.length - 1; k > 0; k--) {
+    const boundaryPos = listPositions[k];
+    if (canJoin(tr.doc, boundaryPos)) {
+      tr.join(boundaryPos);
+      joinedAny = true;
+    }
+  }
+
+  const mappedItemPos = tr.mapping.map(itemPos, 1);
+  const mergedItemNode = tr.doc.nodeAt(mappedItemPos);
+  if (
+    !mergedItemNode ||
+    mergedItemNode.type.name !== "taskItem" ||
+    Boolean(mergedItemNode.attrs.checked) !== expectedChecked
+  ) {
+    if (tr.docChanged) editor.view.dispatch(tr);
     return;
   }
 
-  let firstCheckedIdx = -1;
-  let firstCheckedPos = -1;
-  let curPos = $pos.start();
-  for (let i = 0; i < childCount; i++) {
-    const child = listNode.child(i);
-    if (i !== itemIndex && Boolean(child.attrs.checked)) {
-      firstCheckedIdx = i;
-      firstCheckedPos = curPos;
-      break;
-    }
-    curPos += child.nodeSize;
+  const $mPos = tr.doc.resolve(mappedItemPos);
+  if ($mPos.parent.type.name !== "taskList") {
+    if (tr.docChanged) editor.view.dispatch(tr);
+    return;
   }
-  if (firstCheckedIdx === -1 || itemIndex < firstCheckedIdx) return;
+  const listNode = $mPos.parent;
+  const childCount = listNode.childCount;
+  const itemIndex = $mPos.index();
 
-  const tr = editor.state.tr;
+  let targetIndex = -1;
+  let insertTargetPos = -1;
+  let mapAssoc = 1;
+
+  if (expectedChecked) {
+    if (itemIndex === childCount - 1) {
+      if (tr.docChanged) editor.view.dispatch(tr);
+      return;
+    }
+    targetIndex = childCount - 1;
+    insertTargetPos = $mPos.end();
+    mapAssoc = 1;
+  } else {
+    let firstCheckedIdx = -1;
+    let firstCheckedPos = -1;
+    let curPos = $mPos.start();
+    for (let i = 0; i < childCount; i++) {
+      const child = listNode.child(i);
+      if (i !== itemIndex && Boolean(child.attrs.checked)) {
+        firstCheckedIdx = i;
+        firstCheckedPos = curPos;
+        break;
+      }
+      curPos += child.nodeSize;
+    }
+    if (firstCheckedIdx === -1 || itemIndex < firstCheckedIdx) {
+      if (tr.docChanged) editor.view.dispatch(tr);
+      return;
+    }
+    targetIndex = firstCheckedIdx;
+    insertTargetPos = firstCheckedPos;
+    mapAssoc = -1;
+  }
+
+  const itemFrom = mappedItemPos;
+  const itemTo = mappedItemPos + mergedItemNode.nodeSize;
   tr.delete(itemFrom, itemTo);
-  const insertPos = tr.mapping.map(firstCheckedPos, -1);
-  tr.insert(insertPos, itemNode);
+  const insertPos = tr.mapping.map(insertTargetPos, mapAssoc);
+  tr.insert(insertPos, mergedItemNode);
+
+  const firstListPos = listPositions[0];
+  const fromFlipIdx = joinedAny || listNodes.length === 1 ? itemGlobalIdx : itemIndex;
+  const canFlip = Boolean(oldTops && oldTops.length === childCount);
+
   editor.view.dispatch(tr);
+
+  if (canFlip && oldTops) {
+    const survivingUl = findTaskListElement(editor, firstListPos, insertPos);
+    if (survivingUl) {
+      animateTaskListFlip(survivingUl, oldTops, fromFlipIdx, targetIndex);
+    }
+  }
 }
 
 const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>({
@@ -846,7 +1104,6 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
     const isVault = this.options.isVault;
     return ({ node, HTMLAttributes, getPos, editor }) => {
       let currentNode = node;
-      let moveTimer: ReturnType<typeof setTimeout> | null = null;
       const listItem = document.createElement("li");
       const checkboxWrapper = document.createElement("label");
       const checkbox = document.createElement("input");
@@ -883,17 +1140,9 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
               return true;
             })
             .run();
-          if (moveTimer !== null) {
-            clearTimeout(moveTimer);
-            moveTimer = null;
-          }
           if (prefs.moveCompletedTasks) {
-            moveTimer = setTimeout(() => {
-              moveTimer = null;
-              if (editor.isDestroyed || !editor.isEditable || typeof getPos !== "function") return;
-              const pos = getPos();
-              if (typeof pos === "number") moveTaskItemInList(editor, pos, checked);
-            }, 320);
+            const pos = getPos();
+            if (typeof pos === "number") scheduleTaskMove(editor, pos, checked);
           }
         }
       });
@@ -1003,10 +1252,6 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
           return true;
         },
         destroy() {
-          if (moveTimer !== null) {
-            clearTimeout(moveTimer);
-            moveTimer = null;
-          }
           if (dueBtn && activeDuePopover?.anchorBtn === dueBtn) activeDuePopover.close(false);
           window.removeEventListener("notes-prefs-changed", onPrefs);
         },

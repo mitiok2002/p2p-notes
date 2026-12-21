@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
   import { Selection } from "@tiptap/pm/state";
   import {
     Bold,
@@ -152,12 +152,22 @@
   let lastRemote = 0;
   let hideCompleted = $state(false);
   let editorScrollEl: HTMLDivElement | undefined = $state();
+  let stickyTitleEl: HTMLButtonElement | undefined = $state();
   let editorScrolled = $state(false);
   let canvasTapStart: { x: number; y: number } | null = null;
 
+  function updateScrollProgress(scrollTop: number) {
+    const p = Math.max(0, Math.min(1, (scrollTop - 10) / 46));
+    const val = p.toFixed(3);
+    stickyTitleEl?.style.setProperty("--title-p", val);
+    host?.style.setProperty("--title-p", val);
+    const isScrolled = scrollTop > 24;
+    if (isScrolled !== editorScrolled) editorScrolled = isScrolled;
+  }
+
   $effect(() => {
     void id;
-    editorScrolled = false;
+    untrack(() => updateScrollProgress(0));
   });
 
   const stickyTitle = $derived.by(() => {
@@ -900,6 +910,7 @@
       </button>
 
       <button
+        bind:this={stickyTitleEl}
         type="button"
         class="editor-sticky-title"
         class:visible={editorScrolled && Boolean(stickyTitle)}
@@ -1174,7 +1185,7 @@
       ? "margin-bottom: calc(max(var(--safe-bottom), var(--ime-bottom, 0px)) + 76px);"
       : undefined}
     onscroll={(e) => {
-      editorScrolled = e.currentTarget.scrollTop > 36;
+      updateScrollProgress(e.currentTarget.scrollTop);
     }}
     onpointerdown={handleCanvasPointerDown}
     onclick={handleCanvasClick}
@@ -1216,7 +1227,7 @@
             {t("common.loading")}
           </div>
         {/if}
-        <div bind:this={host}></div>
+        <div bind:this={host} class:mobile-title-glide={narrow}></div>
       </div>
     </div>
   </div>
@@ -1231,7 +1242,7 @@
         {#if narrow && !inTrash}
           <button
             type="button"
-            class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 transition-transform active:scale-95"
+            class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 transition-transform active:scale-[0.97]"
             style="border-color: var(--border); background: var(--bg); color: var(--fg-dim)"
             aria-label={t("editor.moveToFolder")}
             onclick={() => (folderPickerOpen = true)}
@@ -1386,7 +1397,7 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="mobile-pill-anchor pointer-events-none absolute inset-x-3 z-40 flex flex-col items-center"
-      style="bottom: calc(max(var(--safe-bottom), var(--ime-bottom, 0px)) + 12px); transition: bottom 160ms ease-out;"
+      style="bottom: calc(var(--safe-bottom) + 12px); transform: translate3d(0, calc(-1 * max(0px, var(--ime-bottom, 0px) - var(--safe-bottom))), 0); transition: transform 180ms var(--ease-out);"
       onmousedown={(e) => {
         if ((e.target as HTMLElement).closest("button")) e.preventDefault();
       }}
@@ -1397,7 +1408,10 @@
         </div>
       {:else}
         {#if activePillPopover === "style"}
-          <div class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] space-y-2.5 rounded-[22px] p-3.5">
+          <div
+            class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] space-y-2.5 rounded-[22px] p-3.5"
+            style="transform-origin: bottom center;"
+          >
             <div class="flex items-center justify-between px-0.5">
               <span class="text-xs font-semibold tracking-wider uppercase" style="color: var(--fg-dim)">
                 {t("editor.textStyle")}
@@ -1465,7 +1479,10 @@
             </div>
           </div>
         {:else if activePillPopover === "lists"}
-          <div class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] rounded-[22px] p-3">
+          <div
+            class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] rounded-[22px] p-3"
+            style="transform-origin: bottom center;"
+          >
             <div class="mb-2 px-1 text-xs font-semibold tracking-wider uppercase" style="color: var(--fg-dim)">
               {t("editor.lists")}
             </div>
@@ -1509,7 +1526,10 @@
             </div>
           </div>
         {:else if activePillPopover === "blocks"}
-          <div class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] rounded-[22px] p-3">
+          <div
+            class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] rounded-[22px] p-3"
+            style="transform-origin: bottom center;"
+          >
             <div class="mb-2 px-1 text-xs font-semibold tracking-wider uppercase" style="color: var(--fg-dim)">
               {t("editor.blocks")}
             </div>
@@ -1566,7 +1586,10 @@
             </div>
           </div>
         {:else if activePillPopover === "insert"}
-          <div class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] rounded-[22px] p-3">
+          <div
+            class="np-frost-pill np-pop-anim pointer-events-auto mb-2.5 w-full max-w-[348px] rounded-[22px] p-3"
+            style="transform-origin: bottom center;"
+          >
             <div class="mb-2 px-1 text-xs font-semibold tracking-wider uppercase" style="color: var(--fg-dim)">
               {t("editor.insert")}
             </div>
@@ -1609,7 +1632,7 @@
         {/if}
 
         <div
-          class="np-frost-pill pointer-events-auto flex h-14 items-center gap-1 rounded-full px-2.5 transition-all duration-200"
+          class="np-frost-pill pointer-events-auto flex h-14 items-center gap-1 rounded-full px-2.5"
           role="toolbar"
           tabindex="-1"
           aria-label={t("editor.toolbar")}
@@ -1743,15 +1766,6 @@
       style="background: var(--bg-elevated); border-color: var(--border);"
     >
       <h3 id="folder-picker-title" class="text-base font-semibold">{t("editor.moveToFolder")}</h3>
-      <button
-        type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full"
-        style="background: var(--bg-hover); color: var(--fg-dim)"
-        aria-label={t("common.close")}
-        onclick={() => (folderPickerOpen = false)}
-      >
-        <X size={16} />
-      </button>
     </div>
     <div
       class="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pt-3"
@@ -1832,15 +1846,6 @@
       style="background: var(--bg-elevated); border-color: var(--border);"
     >
       <h3 id="tag-picker-title" class="text-base font-semibold">{t("sidebar.tags")}</h3>
-      <button
-        type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full"
-        style="background: var(--bg-hover); color: var(--fg-dim)"
-        aria-label={t("common.close")}
-        onclick={closeTagPicker}
-      >
-        <X size={16} />
-      </button>
     </div>
     <div
       class="flex min-h-0 flex-1 flex-col gap-3 px-4 pt-3"
@@ -2146,11 +2151,11 @@
     align-items: center;
     justify-content: center;
     color: var(--fg);
-    transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+    transition: background 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out);
     touch-action: manipulation;
   }
   .pill-icon-btn:active {
-    transform: scale(0.92);
+    transform: scale(0.95);
     background: var(--bg-hover);
   }
   .pill-icon-btn.active {
@@ -2182,9 +2187,10 @@
     border: 1px solid var(--border);
     background: var(--bg-card);
     color: var(--fg);
-    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    transition: background 120ms var(--ease-out), border-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 140ms var(--ease-out);
   }
   .pill-opt-btn:active {
+    transform: scale(0.97);
     background: var(--bg-hover);
   }
   .pill-opt-btn.active {
@@ -2253,15 +2259,27 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     word-break: break-word;
-    opacity: 0;
-    transform: translateY(6px);
+    opacity: var(--title-p, 0);
+    transform: translate3d(0, calc((1 - var(--title-p, 0)) * 14px), 0)
+      scale(calc(0.92 + 0.08 * var(--title-p, 0)));
     pointer-events: none;
-    transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: none;
   }
   .editor-sticky-title.visible {
-    opacity: 1;
-    transform: translateY(0);
     pointer-events: auto;
+  }
+  .mobile-title-glide :global(.ProseMirror > h1:first-child) {
+    transform-origin: left top;
+    opacity: calc(1 - var(--title-p, 0) * 0.75);
+    transform: scale(calc(1 - var(--title-p, 0) * 0.05));
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .editor-sticky-title {
+      transform: none;
+    }
+    .mobile-title-glide :global(.ProseMirror > h1:first-child) {
+      transform: none;
+    }
   }
   .editor-ur-capsule {
     height: 40px;
@@ -2282,10 +2300,11 @@
     align-items: center;
     justify-content: center;
     color: var(--fg);
-    transition: background 0.12s ease, opacity 0.15s ease;
+    transition: background 120ms var(--ease-out), opacity 150ms var(--ease-out), transform 140ms var(--ease-out);
     touch-action: manipulation;
   }
   .editor-ur-btn:active:not(:disabled) {
+    transform: scale(0.95);
     background: var(--accent-soft);
   }
   .editor-ur-btn:disabled {

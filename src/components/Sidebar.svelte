@@ -84,6 +84,7 @@
   let menuFolder = $state<Folder | null>(null);
   let menuOpen = $state(false);
   let menuPos = $state({ top: 8, left: 8 });
+  let menuOrigin = $state("top left");
   let wasMenuOpenForPointerDown = false;
   let pressTimer: ReturnType<typeof setTimeout> | null = null;
   let pressStart: { id: number; x: number; y: number } | null = null;
@@ -134,19 +135,21 @@
     void moveToParent(src.id, targetParentId);
   }
 
-  async function openFolderMenu(f: Folder, rawX: number, rawY: number) {
+  async function openFolderMenu(f: Folder, rawX: number, rawY: number, originX: "left" | "right" = "left") {
     if (!menuEl) return;
     if (menuEl.matches(":popover-open")) {
       menuEl.hidePopover();
     }
     menuFolder = f;
     menuPos = clampMenuPos(rawX, rawY);
+    menuOrigin = `${rawY > menuPos.top + 8 ? "bottom" : "top"} ${originX}`;
     menuEl.showPopover();
     await tick();
     if (menuEl.matches(":popover-open")) {
       const rect = menuEl.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         menuPos = clampMenuPos(rawX, rawY, rect.width, rect.height);
+        menuOrigin = `${rawY > menuPos.top + 8 ? "bottom" : "top"} ${originX}`;
       }
     }
   }
@@ -432,7 +435,7 @@
               return;
             }
             const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-            void openFolderMenu(f, rect.right - 224, rect.bottom + 4);
+            void openFolderMenu(f, rect.right - 224, rect.bottom + 4, "right");
           }}
         >
           <MoreHorizontal size={15} />
@@ -631,7 +634,7 @@
   role="menu"
   aria-label={t("sidebar.folderActions")}
   class="np-popover folder-ctx-menu"
-  style="top: {menuPos.top}px; left: {menuPos.left}px"
+  style="top: {menuPos.top}px; left: {menuPos.left}px; transform-origin: {menuOrigin}"
   ontoggle={(e) => {
     menuOpen = (e as ToggleEvent).newState === "open";
     if (!menuOpen && !menuEl?.matches(":popover-open")) {
@@ -921,6 +924,7 @@
     background: var(--bg-elevated);
     color: var(--fg);
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+    transform-origin: top left;
   }
   .ctx-header {
     padding: 0.4rem 0.6rem 0.45rem;

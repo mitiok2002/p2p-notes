@@ -28,7 +28,7 @@
       <button
         bind:this={cancelBtn}
         type="button"
-        class="rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors hover:bg-[var(--bg-hover)]"
+        class="rounded-lg border px-3.5 py-2 text-sm font-medium transition-[background-color,border-color,color,transform] duration-[140ms] ease-[var(--ease-out)] hover:bg-[var(--bg-hover)] active:scale-[0.97]"
         style="border-color: var(--border); color: var(--fg)"
         onclick={() => settleConfirm(false)}
       >
@@ -36,7 +36,7 @@
       </button>
       <button
         type="button"
-        class="rounded-lg px-3.5 py-2 text-sm font-semibold transition-opacity hover:opacity-90"
+        class="rounded-lg px-3.5 py-2 text-sm font-semibold transition-[opacity,transform] duration-[140ms] ease-[var(--ease-out)] hover:opacity-90 active:scale-[0.97]"
         style={c.danger
           ? "background: var(--danger-solid); color: var(--danger-fg)"
           : "background: var(--accent); color: var(--accent-fg)"}

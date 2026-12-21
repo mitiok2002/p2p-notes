@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { Check } from "@lucide/svelte";
   import { api, type Folder } from "../lib/api";
   import {
@@ -38,7 +39,36 @@
   let color = $state<string | null>(null);
   let icon = $state<FolderIconKey>("folder");
   let saving = $state(false);
+  let closing = $state(false);
+  let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let inputEl: HTMLInputElement | undefined = $state();
+
+  function cancelCloseTimer() {
+    if (closeTimer !== undefined) {
+      clearTimeout(closeTimer);
+      closeTimer = undefined;
+    }
+  }
+
+  function requestClose() {
+    if (!narrow) {
+      onclose();
+      return;
+    }
+    if (closing) return;
+    closing = true;
+    cancelCloseTimer();
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+    closeTimer = setTimeout(() => {
+      closeTimer = undefined;
+      closing = false;
+      onclose();
+    }, reduced ? 120 : 200);
+  }
+
+  onDestroy(cancelCloseTimer);
 
   function normalizeIconKey(raw?: string | null): FolderIconKey {
     const trimmed = raw?.trim() as FolderIconKey | undefined;
@@ -50,7 +80,13 @@
 
   // Reset draft whenever sheet opens or target changes.
   $effect(() => {
-    if (!open) return;
+    if (!open) {
+      cancelCloseTimer();
+      closing = false;
+      return;
+    }
+    cancelCloseTimer();
+    closing = false;
     if (editing) {
       name = editing.name;
       parentId = editing.parent_id || "";
@@ -118,7 +154,7 @@
 
   async function save() {
     const trimmed = name.trim();
-    if (!trimmed || saving) return;
+    if (!trimmed || saving || closing) return;
     saving = true;
     try {
       if (editing) {
@@ -141,9 +177,9 @@
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (narrow && open && e.key === "Escape") {
+    if (narrow && open && !closing && e.key === "Escape") {
       e.preventDefault();
-      onclose();
+      requestClose();
     }
   }
 </script>
@@ -159,7 +195,7 @@
     }}
   >
     <div class="flex items-center justify-between gap-2">
-      <button type="button" class="pill-btn" onclick={onclose}>
+      <button type="button" class="pill-btn" onclick={requestClose}>
         {t("common.cancel")}
       </button>
       <h2 id="folder-sheet-title" class="truncate text-base font-semibold">
@@ -252,8 +288,9 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="sheet-backdrop"
+      class:closing
       onclick={(e) => {
-        if (e.target === e.currentTarget) onclose();
+        if (e.target === e.currentTarget) requestClose();
       }}
     >
       <div
@@ -295,8 +332,15 @@
     inset: 0;
     background: rgba(10, 16, 16, 0.48);
     opacity: var(--sheet-backdrop-opacity, 1);
-    transition: opacity var(--sheet-backdrop-duration, 240ms) cubic-bezier(0.32, 0.72, 0, 1);
+    transition: opacity var(--sheet-backdrop-duration, 240ms) var(--ease-drawer);
     pointer-events: none;
+  }
+  .sheet-backdrop.closing {
+    pointer-events: none;
+  }
+  .sheet-backdrop.closing::before {
+    opacity: 0;
+    transition-duration: 200ms;
   }
   .sheet-backdrop:global([data-sheet-dragging="true"])::before {
     transition: none;
@@ -314,7 +358,11 @@
     border-top: 1px solid var(--border);
     box-shadow: 0 -12px 36px rgba(0, 0, 0, 0.22);
     transform: translate3d(0, 0, 0);
-    transition: transform 0.34s cubic-bezier(0.32, 0.72, 0, 1);
+    transition: transform 340ms var(--ease-drawer);
+  }
+  .sheet-backdrop.closing .sheet-panel {
+    transform: translate3d(0, 100%, 0);
+    transition-duration: 200ms;
   }
   .sheet-handle {
     width: 38px;
@@ -333,7 +381,12 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .sheet-panel {
-      transition: opacity 0.12s ease-out;
+      transition: opacity 120ms var(--ease-out);
+    }
+    .sheet-backdrop.closing .sheet-panel {
+      transform: translate3d(0, 0, 0);
+      opacity: 0;
+      transition-duration: 120ms;
     }
     @starting-style {
       .sheet-panel {
@@ -351,6 +404,10 @@
     color: var(--fg);
     flex-shrink: 0;
     min-height: 34px;
+    transition: transform 140ms var(--ease-out), background 140ms var(--ease-out);
+  }
+  .pill-btn:active:not(:disabled) {
+    transform: scale(0.97);
   }
   .pill-btn.primary {
     background: var(--accent);

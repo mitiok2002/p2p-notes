@@ -84,6 +84,7 @@
     vault?: { onlock: () => void; onsettings: () => void; ontrash: () => void };
   } = $props();
 
+  let narrowRootEl = $state<HTMLElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let scrolled = $state(false);
   let searchOpen = $state(false);
@@ -103,8 +104,15 @@
     }
   }
 
+  function updateScrollProgress(top: number) {
+    const p = Math.max(0, Math.min(1, (top - 8) / 44));
+    narrowRootEl?.style.setProperty("--list-title-p", p.toFixed(3));
+    const isScrolled = top > 24;
+    if (isScrolled !== scrolled) scrolled = isScrolled;
+  }
+
   function handleScroll() {
-    scrolled = (scrollEl?.scrollTop ?? 0) > 36;
+    updateScrollProgress(scrollEl?.scrollTop ?? 0);
   }
 
   const hasSubfolders = $derived(
@@ -325,12 +333,13 @@
 
 {#if narrow}
   <section
+    bind:this={narrowRootEl}
     class="relative flex h-full w-full flex-col overflow-hidden"
     style="background: var(--bg-list);"
   >
     <!-- Sticky Top Bar: ONLY Search & Settings circles -->
     <div
-      class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-all duration-200"
+      class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-[background-color,opacity] duration-200"
       class:np-sticky-blur={scrolled || searchOpen}
       style="padding-top: calc(var(--safe-top) + 6px); background: {scrolled || searchOpen ? 'var(--np-blur-grad)' : 'transparent'};"
     >
@@ -358,9 +367,10 @@
             </button>
           {/if}
           <h2
-            class="truncate text-lg font-bold tracking-tight transition-all duration-200 {scrolled || searchOpen
-              ? 'translate-y-0 opacity-100'
-              : 'pointer-events-none translate-y-1 opacity-0'}"
+            class="np-list-sticky-title truncate text-lg font-bold tracking-tight {scrolled || searchOpen
+              ? ''
+              : 'pointer-events-none'}"
+            class:force-visible={searchOpen}
           >
             {title}
           </h2>
@@ -436,7 +446,7 @@
     >
       <!-- Large collapsing header -->
       <div class="mb-4 px-0.5">
-        <h1 class="flex items-center gap-2.5 text-[32px] leading-tight font-bold tracking-tight">
+        <h1 class="np-list-large-title flex items-center gap-2.5 text-[32px] leading-tight font-bold tracking-tight">
           {#if currentFolder && CurrentFolderIcon}
             <CurrentFolderIcon size={26} style="color: {getFolderColor(currentFolder.color)}" class="shrink-0" />
           {/if}
@@ -487,7 +497,7 @@
 
           <button
             type="button"
-            class="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold transition-transform active:scale-95"
+            class="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold transition-transform active:scale-[0.97]"
             style="background: var(--accent-soft); color: var(--accent-strong);"
             onclick={vault.onlock}
           >
@@ -639,148 +649,152 @@
               {/if}
             {/if}
 
-            {#if !isPinned || pinnedExpanded}
-              <ul
-                class="overflow-hidden rounded-[20px]"
-                style="background: var(--bg-card); box-shadow: 0 1px 3px rgba(15, 45, 45, 0.05);"
-              >
-                {#each g.items as n (n.id)}
-                  {@const tUrl = thumbUrl(n)}
-                  {@const nf = !vault && view.kind !== "folder" ? noteFolder(n.folder_id) : null}
-                  {@const NfIcon = nf ? getFolderIcon(nf.icon) : null}
-                  <li
-                    class="m-note-li"
-                    use:swipeRow={{
-                      enabled: narrow && (trash ? Boolean(onrestore || onpurge) : Boolean(onpin || ondelete)),
-                      dismissRight: trash && Boolean(onrestore),
-                      dismissLeft: !trash && Boolean(ondelete),
-                      onSwipeRight: trash
-                        ? onrestore
-                          ? () => onrestore(n.id)
-                          : undefined
-                        : onpin
-                          ? () => void onpin(n.id, !n.pinned)
-                          : undefined,
-                      onSwipeLeft: trash
-                        ? onpurge
-                          ? () => void onpurge(n.id)
-                          : undefined
-                        : ondelete
-                          ? () => ondelete(n.id)
-                          : undefined,
-                    }}
-                  >
-                    {#if trash ? onrestore : onpin}
-                      <div
-                        class="swipe-bg swipe-bg-left {trash ? 'tone-ok' : 'tone-accent'}"
-                        aria-hidden="true"
-                      >
-                        <span class="swipe-bg-icon">
-                          {#if trash}
-                            <RotateCcw size={18} />
-                          {:else if n.pinned}
-                            <PinOff size={18} />
-                          {:else}
-                            <Pin size={18} />
-                          {/if}
-                        </span>
-                        <span class="swipe-bg-label">
-                          {trash
-                            ? t("list.swipeRestore")
-                            : n.pinned
-                              ? t("list.swipeUnpin")
-                              : t("list.swipePin")}
-                        </span>
-                      </div>
-                    {/if}
-                    {#if trash ? onpurge : ondelete}
-                      <div class="swipe-bg swipe-bg-right tone-danger" aria-hidden="true">
-                        <span class="swipe-bg-label">
-                          {trash ? t("list.swipePurge") : t("list.swipeTrash")}
-                        </span>
-                        <span class="swipe-bg-icon">
-                          <Trash2 size={18} />
-                        </span>
-                      </div>
-                    {/if}
-                    <button
-                      type="button"
-                      class="m-note-row"
-                      data-swipe-fg
-                      aria-current={selected === n.id ? "true" : undefined}
-                      onclick={() => onopen(n.id)}
+            <div
+              class="accordion-card overflow-hidden rounded-[20px]"
+              class:open={!isPinned || pinnedExpanded}
+              style="background: var(--bg-card); box-shadow: 0 1px 3px rgba(15, 45, 45, 0.05);"
+              inert={isPinned && !pinnedExpanded}
+            >
+              <div class="accordion-inner">
+                <ul>
+                  {#each g.items as n (n.id)}
+                    {@const tUrl = thumbUrl(n)}
+                    {@const nf = !vault && view.kind !== "folder" ? noteFolder(n.folder_id) : null}
+                    {@const NfIcon = nf ? getFolderIcon(nf.icon) : null}
+                    <li
+                      class="m-note-li"
+                      use:swipeRow={{
+                        enabled: narrow && (trash ? Boolean(onrestore || onpurge) : Boolean(onpin || ondelete)),
+                        dismissRight: trash && Boolean(onrestore),
+                        dismissLeft: !trash && Boolean(ondelete),
+                        onSwipeRight: trash
+                          ? onrestore
+                            ? () => onrestore(n.id)
+                            : undefined
+                          : onpin
+                            ? () => void onpin(n.id, !n.pinned)
+                            : undefined,
+                        onSwipeLeft: trash
+                          ? onpurge
+                            ? () => void onpurge(n.id)
+                            : undefined
+                          : ondelete
+                            ? () => ondelete(n.id)
+                            : undefined,
+                      }}
                     >
-                      <div class="flex items-start gap-3">
-                        <div class="min-w-0 flex-1">
-                          <div class="np-editor-body flex items-center gap-1.5">
-                            {#if n.pinned}
-                              <Pin size={12} class="shrink-0" style="color: var(--accent-strong)" />
+                      {#if trash ? onrestore : onpin}
+                        <div
+                          class="swipe-bg swipe-bg-left {trash ? 'tone-ok' : 'tone-accent'}"
+                          aria-hidden="true"
+                        >
+                          <span class="swipe-bg-icon">
+                            {#if trash}
+                              <RotateCcw size={18} />
+                            {:else if n.pinned}
+                              <PinOff size={18} />
+                            {:else}
+                              <Pin size={18} />
                             {/if}
-                            <span class="truncate text-[15px] font-semibold">
-                              {n.title || t("common.untitled")}
-                            </span>
-                          </div>
-                          <div
-                            class="np-editor-body mt-0.5 line-clamp-2 whitespace-pre-line text-[13px] leading-snug"
-                            style="color: var(--fg-dim)"
-                          >{n.snippet || t("list.noText")}</div>
-                          {#if n.pdf_match}
-                            <div
-                              class="mt-1.5 flex items-start gap-1 rounded-lg px-2 py-1 text-[11px] leading-snug"
-                              style="background: var(--accent-soft); color: var(--fg)"
-                            >
-                              <FileText size={11} class="mt-0.5 shrink-0" style="color: var(--accent-strong)" />
-                              <div class="min-w-0 flex-1">
-                                <span class="font-medium">{n.pdf_match.name}:</span>
-                                <span class="line-clamp-2 opacity-85">{n.pdf_match.excerpt}</span>
-                              </div>
-                            </div>
-                          {/if}
-                          <div
-                            class="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]"
-                            style="color: var(--fg-dim)"
-                          >
-                            <span class="shrink-0 tabular-nums">{formatDate(n.updated_at)}</span>
-                            {#if nf && NfIcon}
-                              <span class="inline-flex items-center gap-1">
-                                <NfIcon size={11} style="color: {getFolderColor(nf.color)}" />
-                                <span class="max-w-[110px] truncate">{nf.name}</span>
-                              </span>
-                            {/if}
-                            {#if n.source === "voice"}
-                              <span class="meta-pill voice">
-                                <Mic size={10} />
-                                <span>{vault ? t("voice.badgeLocal") : t("voice.badge")}</span>
-                              </span>
-                            {/if}
-                            {#if n.has_pdf}
-                              <span class="meta-pill pdf">PDF</span>
-                            {/if}
-                            {#if n.has_attachments && !n.has_pdf}
-                              <Paperclip size={11} class="shrink-0" />
-                            {/if}
-                            {#each (n.tags ?? []).slice(0, 3) as tg (tg)}
-                              <span class="meta-pill">#{tg}</span>
-                            {/each}
-                            {#if (n.tags?.length ?? 0) > 3}
-                              <span class="text-[10.5px]">+{n.tags.length - 3}</span>
-                            {/if}
-                          </div>
+                          </span>
+                          <span class="swipe-bg-label">
+                            {trash
+                              ? t("list.swipeRestore")
+                              : n.pinned
+                                ? t("list.swipeUnpin")
+                                : t("list.swipePin")}
+                          </span>
                         </div>
-                        {#if tUrl}
-                          <img
-                            src={tUrl}
-                            alt=""
-                            class="h-[56px] w-[56px] shrink-0 rounded-xl border object-cover"
-                            style="border-color: var(--border)"
-                          />
-                        {/if}
-                      </div>
-                    </button>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
+                      {/if}
+                      {#if trash ? onpurge : ondelete}
+                        <div class="swipe-bg swipe-bg-right tone-danger" aria-hidden="true">
+                          <span class="swipe-bg-label">
+                            {trash ? t("list.swipePurge") : t("list.swipeTrash")}
+                          </span>
+                          <span class="swipe-bg-icon">
+                            <Trash2 size={18} />
+                          </span>
+                        </div>
+                      {/if}
+                      <button
+                        type="button"
+                        class="m-note-row"
+                        data-swipe-fg
+                        aria-current={selected === n.id ? "true" : undefined}
+                        onclick={() => onopen(n.id)}
+                      >
+                        <div class="flex items-start gap-3">
+                          <div class="min-w-0 flex-1">
+                            <div class="np-editor-body flex items-center gap-1.5">
+                              {#if n.pinned}
+                                <Pin size={12} class="shrink-0" style="color: var(--accent-strong)" />
+                              {/if}
+                              <span class="truncate text-[15px] font-semibold">
+                                {n.title || t("common.untitled")}
+                              </span>
+                            </div>
+                            <div
+                              class="np-editor-body mt-0.5 line-clamp-2 whitespace-pre-line text-[13px] leading-snug"
+                              style="color: var(--fg-dim)"
+                            >{n.snippet || t("list.noText")}</div>
+                            {#if n.pdf_match}
+                              <div
+                                class="mt-1.5 flex items-start gap-1 rounded-lg px-2 py-1 text-[11px] leading-snug"
+                                style="background: var(--accent-soft); color: var(--fg)"
+                              >
+                                <FileText size={11} class="mt-0.5 shrink-0" style="color: var(--accent-strong)" />
+                                <div class="min-w-0 flex-1">
+                                  <span class="font-medium">{n.pdf_match.name}:</span>
+                                  <span class="line-clamp-2 opacity-85">{n.pdf_match.excerpt}</span>
+                                </div>
+                              </div>
+                            {/if}
+                            <div
+                              class="mt-2 flex flex-wrap items-center gap-1.5 text-[11.5px]"
+                              style="color: var(--fg-dim)"
+                            >
+                              <span class="shrink-0 tabular-nums">{formatDate(n.updated_at)}</span>
+                              {#if nf && NfIcon}
+                                <span class="inline-flex items-center gap-1">
+                                  <NfIcon size={11} style="color: {getFolderColor(nf.color)}" />
+                                  <span class="max-w-[110px] truncate">{nf.name}</span>
+                                </span>
+                              {/if}
+                              {#if n.source === "voice"}
+                                <span class="meta-pill voice">
+                                  <Mic size={10} />
+                                  <span>{vault ? t("voice.badgeLocal") : t("voice.badge")}</span>
+                                </span>
+                              {/if}
+                              {#if n.has_pdf}
+                                <span class="meta-pill pdf">PDF</span>
+                              {/if}
+                              {#if n.has_attachments && !n.has_pdf}
+                                <Paperclip size={11} class="shrink-0" />
+                              {/if}
+                              {#each (n.tags ?? []).slice(0, 3) as tg (tg)}
+                                <span class="meta-pill">#{tg}</span>
+                              {/each}
+                              {#if (n.tags?.length ?? 0) > 3}
+                                <span class="text-[10.5px]">+{n.tags.length - 3}</span>
+                              {/if}
+                            </div>
+                          </div>
+                          {#if tUrl}
+                            <img
+                              src={tUrl}
+                              alt=""
+                              class="h-[56px] w-[56px] shrink-0 rounded-xl border object-cover"
+                              style="border-color: var(--border)"
+                            />
+                          {/if}
+                        </div>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            </div>
           </div>
         {:else}
           <div class="px-4 py-12 text-center text-sm" style="color: var(--fg-dim)">
@@ -1079,15 +1093,38 @@
     white-space: nowrap;
     flex-shrink: 0;
     box-shadow: 0 1px 3px rgba(15, 45, 45, 0.06);
-    transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+    transition: background 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out);
   }
   .folder-pill:active {
-    transform: scale(0.96);
+    transform: scale(0.97);
   }
   .folder-pill.active {
     background: var(--bg-sel);
     color: var(--sel-fg);
     font-weight: 600;
+  }
+  .accordion-card {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      grid-template-rows 220ms var(--ease-out),
+      opacity 180ms var(--ease-out),
+      visibility 0ms linear 220ms;
+  }
+  .accordion-card.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+    transition:
+      grid-template-rows 220ms var(--ease-out),
+      opacity 180ms var(--ease-out),
+      visibility 0ms linear 0ms;
+  }
+  .accordion-inner {
+    overflow: hidden;
+    min-height: 0;
   }
   .m-note-li {
     position: relative;
@@ -1153,7 +1190,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+    transition: transform 140ms var(--ease-out);
   }
   .m-note-li:global([data-swipe="right"]) .swipe-bg-left,
   .m-note-li:global([data-swipe="left"]) .swipe-bg-right {
@@ -1168,9 +1205,12 @@
   .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-left .swipe-bg-icon,
   .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-right .swipe-bg-icon {
     transform: scale(1.16);
-    transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+    transition: transform 150ms var(--ease-out);
   }
   @media (prefers-reduced-motion: reduce) {
+    .accordion-card {
+      transition: none;
+    }
     .swipe-bg-icon,
     .m-note-li:global([data-swipe="right"]) .swipe-bg-left .swipe-bg-icon,
     .m-note-li:global([data-swipe="left"]) .swipe-bg-right .swipe-bg-icon,
@@ -1193,10 +1233,10 @@
     font-weight: 600;
     white-space: nowrap;
     flex-shrink: 0;
-    transition: transform 0.1s ease, filter 0.12s ease;
+    transition: transform 140ms var(--ease-out), filter 120ms var(--ease-out);
   }
   .empty-trash-pill:active {
-    transform: scale(0.96);
+    transform: scale(0.97);
   }
   .empty-trash-btn {
     display: inline-flex;

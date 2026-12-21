@@ -28,113 +28,111 @@
   const elapsedLabel = $derived(formatVoiceDuration(voiceState.elapsedMs));
 </script>
 
-{#if isRecording}
+{#if isRecording || isTranscribing}
   <div
     class="voice-pill"
+    class:compact-pad={isTranscribing}
     class:narrow-pill={narrow}
     class:np-frost-pill={narrow}
-    class:np-pop-anim={narrow}
     role="status"
     aria-live="polite"
-    aria-label={t("voice.recording")}
+    aria-label={isRecording ? t("voice.recording") : t("voice.transcribing")}
   >
-    {#if voiceState.vault && !narrow}
-      <span class="vault-lock-chip">
-        <Lock size={11} />
-        <span>{t("voice.vaultOfflineShort")}</span>
-      </span>
-    {:else if voiceState.vault && narrow}
-      <span class="vault-lock-icon" aria-label={t("voice.vaultOfflineShort")} title={t("voice.vaultOfflineShort")}>
-        <Lock size={12} />
-      </span>
-    {/if}
+    {#key voiceState.status}
+      <div class="voice-phase">
+        {#if isRecording}
+          {#if voiceState.vault && !narrow}
+            <span class="vault-lock-chip">
+              <Lock size={11} />
+              <span>{t("voice.vaultOfflineShort")}</span>
+            </span>
+          {:else if voiceState.vault && narrow}
+            <span class="vault-lock-icon" aria-label={t("voice.vaultOfflineShort")} title={t("voice.vaultOfflineShort")}>
+              <Lock size={12} />
+            </span>
+          {/if}
 
-    <span class="rec-dot" aria-hidden="true"></span>
+          <span class="rec-dot" aria-hidden="true"></span>
 
-    <div class="wave-bars" class:narrow-bars={narrow} aria-hidden="true">
-      {#each bars as lvl, idx (idx)}
-        <span
-          class="wave-bar"
-          style="height: {lvl < 0.08 ? 4 : Math.round(4 + lvl * (narrow ? 16 : 18))}px; opacity: {lvl < 0.08 ? 0.55 : Math.min(1, 0.72 + lvl * 0.28)}"
-        ></span>
-      {/each}
-    </div>
+          <div class="wave-bars" class:narrow-bars={narrow} aria-hidden="true">
+            {#each bars as lvl, idx (idx)}
+              {@const minScale = narrow ? 0.2 : 0.18}
+              {@const scaleY = lvl < 0.08 ? minScale : Number((minScale + lvl * (1 - minScale)).toFixed(3))}
+              <span
+                class="wave-bar"
+                style="transform: scaleY({scaleY}); opacity: {lvl < 0.08 ? 0.55 : Math.min(1, 0.72 + lvl * 0.28).toFixed(3)}"
+              ></span>
+            {/each}
+          </div>
 
-    {#if narrow}
-      <span class="narrow-timer tabular-nums">{elapsedLabel}</span>
-    {/if}
+          {#if narrow}
+            <span class="narrow-timer tabular-nums">{elapsedLabel}</span>
+          {/if}
 
-    <div class="pill-actions">
-      {#if narrow}
-        <button
-          type="button"
-          class="narrow-cancel-btn"
-          aria-label={t("voice.cancel")}
-          title={t("voice.cancel")}
-          onpointerdown={(e) => e.stopPropagation()}
-          onclick={() => cancelRecording()}
-        >
-          {t("common.cancel")}
-        </button>
-        {#if showStopButton}
-          <button
-            type="button"
-            class="narrow-stop-btn"
-            aria-label={t("voice.stop")}
-            title={t("voice.stop")}
-            onpointerdown={(e) => e.stopPropagation()}
-            onclick={() => stopRecording()}
-          >
-            {t("common.done")}
-          </button>
+          <div class="pill-actions">
+            {#if narrow}
+              <button
+                type="button"
+                class="narrow-cancel-btn"
+                aria-label={t("voice.cancel")}
+                title={t("voice.cancel")}
+                onpointerdown={(e) => e.stopPropagation()}
+                onclick={() => cancelRecording()}
+              >
+                {t("common.cancel")}
+              </button>
+              {#if showStopButton}
+                <button
+                  type="button"
+                  class="narrow-stop-btn"
+                  aria-label={t("voice.stop")}
+                  title={t("voice.stop")}
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={() => stopRecording()}
+                >
+                  {t("common.done")}
+                </button>
+              {/if}
+            {:else}
+              <button
+                type="button"
+                class="pill-btn-cancel"
+                aria-label={t("voice.cancel")}
+                title={t("voice.cancel")}
+                onpointerdown={(e) => e.stopPropagation()}
+                onclick={() => cancelRecording()}
+              >
+                <X size={13} />
+              </button>
+              {#if showStopButton}
+                <button
+                  type="button"
+                  class="pill-btn-stop"
+                  aria-label={t("voice.stop")}
+                  title={t("voice.stop")}
+                  onpointerdown={(e) => e.stopPropagation()}
+                  onclick={() => stopRecording()}
+                >
+                  <Square size={10} fill="currentColor" />
+                </button>
+              {/if}
+            {/if}
+          </div>
+        {:else}
+          {#if voiceState.vault}
+            <span class={narrow ? "vault-lock-icon" : "vault-lock-chip"}>
+              <Lock size={11} />
+              {#if !narrow}
+                <span>{t("voice.vaultOfflineShort")}</span>
+              {/if}
+            </span>
+          {/if}
+          <span class="spin-ring" aria-hidden="true"></span>
+          <span class="truncate text-xs font-semibold whitespace-nowrap">{t("voice.transcribing")}</span>
+          <span class="truncate text-xs whitespace-nowrap" style="color: var(--fg-dim)">· {activeVoiceModelShortName()}</span>
         {/if}
-      {:else}
-        <button
-          type="button"
-          class="pill-btn-cancel"
-          aria-label={t("voice.cancel")}
-          title={t("voice.cancel")}
-          onpointerdown={(e) => e.stopPropagation()}
-          onclick={() => cancelRecording()}
-        >
-          <X size={13} />
-        </button>
-        {#if showStopButton}
-          <button
-            type="button"
-            class="pill-btn-stop"
-            aria-label={t("voice.stop")}
-            title={t("voice.stop")}
-            onpointerdown={(e) => e.stopPropagation()}
-            onclick={() => stopRecording()}
-          >
-            <Square size={10} fill="currentColor" />
-          </button>
-        {/if}
-      {/if}
-    </div>
-  </div>
-{:else if isTranscribing}
-  <div
-    class="voice-pill compact-pad"
-    class:narrow-pill={narrow}
-    class:np-frost-pill={narrow}
-    class:np-pop-anim={narrow}
-    role="status"
-    aria-live="polite"
-    aria-label={t("voice.transcribing")}
-  >
-    {#if voiceState.vault}
-      <span class={narrow ? "vault-lock-icon" : "vault-lock-chip"}>
-        <Lock size={11} />
-        {#if !narrow}
-          <span>{t("voice.vaultOfflineShort")}</span>
-        {/if}
-      </span>
-    {/if}
-    <span class="spin-ring" aria-hidden="true"></span>
-    <span class="truncate text-xs font-semibold whitespace-nowrap">{t("voice.transcribing")}</span>
-    <span class="truncate text-xs whitespace-nowrap" style="color: var(--fg-dim)">· {activeVoiceModelShortName()}</span>
+      </div>
+    {/key}
   </div>
 {/if}
 
@@ -153,7 +151,32 @@
     user-select: none;
     -webkit-user-select: none;
     max-width: calc(100vw - 24px);
-    animation: hudPopIn 160ms cubic-bezier(0.2, 0, 0, 1);
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+  }
+  @starting-style {
+    .voice-pill {
+      opacity: 0;
+      transform: translate3d(0, 6px, 0) scale(0.97);
+    }
+  }
+  .voice-phase {
+    display: inline-flex;
+    align-items: center;
+    gap: inherit;
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: inherit;
+    opacity: 1;
+    filter: blur(0);
+    transition: opacity 150ms var(--ease-out), filter 150ms var(--ease-out);
+  }
+  @starting-style {
+    .voice-phase {
+      opacity: 0;
+      filter: blur(2px);
+    }
   }
   :global([data-theme="dark"]) .voice-pill:not(.narrow-pill) {
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.35);
@@ -170,22 +193,10 @@
     border-color: var(--accent-soft);
     background: var(--np-bg-frost);
     box-shadow: var(--np-pill-shadow);
-    animation: npPopIn 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
   }
   .voice-pill.narrow-pill.compact-pad {
     justify-content: center;
     padding-right: 16px;
-  }
-
-  @keyframes hudPopIn {
-    from {
-      opacity: 0;
-      transform: translateY(4px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
   }
 
   .rec-dot {
@@ -195,7 +206,7 @@
     background: var(--danger);
     box-shadow: 0 0 0 3px var(--danger-soft);
     flex-shrink: 0;
-    animation: recPulse 1.35s ease-in-out infinite;
+    animation: recPulse 1.35s var(--ease-in-out) infinite;
   }
   .narrow-pill .rec-dot {
     width: 10px;
@@ -213,6 +224,15 @@
       opacity: 0.72;
     }
   }
+  @keyframes recFade {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
 
   .wave-bars {
     display: inline-flex;
@@ -227,13 +247,15 @@
   }
   .wave-bar {
     width: 3.5px;
-    min-height: 4px;
+    height: 22px;
     border-radius: 9999px;
     background: var(--accent);
-    transition: height 55ms linear, opacity 120ms ease;
+    transform-origin: center;
+    transition: transform 60ms linear, opacity 120ms var(--ease-out);
   }
   .narrow-bars .wave-bar {
     width: 3px;
+    height: 20px;
   }
 
   .narrow-timer {
@@ -260,8 +282,10 @@
     color: var(--fg-dim);
     white-space: nowrap;
     touch-action: manipulation;
+    transition: transform 140ms var(--ease-out), background 140ms var(--ease-out), color 140ms var(--ease-out);
   }
   .narrow-cancel-btn:active {
+    transform: scale(0.97);
     background: var(--bg-hover);
     color: var(--fg);
   }
@@ -274,9 +298,10 @@
     color: var(--accent-fg);
     white-space: nowrap;
     touch-action: manipulation;
+    transition: transform 140ms var(--ease-out);
   }
   .narrow-stop-btn:active {
-    filter: brightness(0.92);
+    transform: scale(0.97);
   }
 
   .pill-btn-cancel {
@@ -289,10 +314,13 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: background 120ms, color 120ms;
+    transition: transform 140ms var(--ease-out), background 120ms var(--ease-out), color 120ms var(--ease-out);
   }
   .pill-btn-cancel:hover {
     color: var(--fg);
+  }
+  .pill-btn-cancel:active {
+    transform: scale(0.95);
   }
 
   .pill-btn-stop {
@@ -305,10 +333,13 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: background 120ms;
+    transition: transform 140ms var(--ease-out), background 120ms var(--ease-out);
   }
   .pill-btn-stop:hover {
     background: var(--accent-strong);
+  }
+  .pill-btn-stop:active {
+    transform: scale(0.95);
   }
 
   .vault-lock-chip {
@@ -352,6 +383,33 @@
   @keyframes spin {
     to {
       transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .voice-pill {
+      transition: opacity 140ms var(--ease-out);
+    }
+    .voice-phase {
+      transition: opacity 140ms var(--ease-out);
+    }
+    @starting-style {
+      .voice-pill {
+        opacity: 0;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+      .voice-phase {
+        opacity: 0;
+        filter: none;
+      }
+    }
+    .rec-dot {
+      animation: recFade 1.8s ease-in-out infinite;
+    }
+    .wave-bar {
+      transition: opacity 120ms var(--ease-out);
+    }
+    .spin-ring {
+      animation-duration: 1.4s;
     }
   }
 </style>

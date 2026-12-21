@@ -61,8 +61,16 @@
   let bio = $state<BioStatus | null>(null);
   let backupFile = $state<PickedFile | null>(null);
   let unlockInput = $state<HTMLInputElement | null>(null);
+  let narrowRootEl = $state<HTMLDivElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let scrolled = $state(false);
+
+  function updateScrollProgress(top: number) {
+    const p = Math.max(0, Math.min(1, (top - 8) / 44));
+    narrowRootEl?.style.setProperty("--list-title-p", p.toFixed(3));
+    const isScrolled = top > 24;
+    if (isScrolled !== scrolled) scrolled = isScrolled;
+  }
 
   const isAndroid = /android/i.test(navigator.userAgent);
 
@@ -295,11 +303,11 @@
     });
 </script>
 
-<div class="relative flex h-full min-h-0 flex-col {narrow ? '' : 'safe-top'}" style={narrow ? "background: var(--bg-list);" : undefined}>
+<div bind:this={narrowRootEl} class="relative flex h-full min-h-0 flex-col {narrow ? '' : 'safe-top'}" style={narrow ? "background: var(--bg-list);" : undefined}>
   {#if narrow}
     <!-- Sticky Top Bar: back (recover/restore) + collapsing title + Settings circle -->
     <div
-      class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-all duration-200"
+      class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-[background-color,opacity] duration-200 ease-[var(--ease-out)]"
       class:np-sticky-blur={scrolled}
       style="padding-top: calc(var(--safe-top) + 6px); background: {scrolled ? 'var(--np-blur-grad)' : 'transparent'};"
     >
@@ -317,9 +325,9 @@
             </button>
           {/if}
           <h2
-            class="truncate text-lg font-bold tracking-tight transition-all duration-200 {scrolled
-              ? 'translate-y-0 opacity-100'
-              : 'pointer-events-none translate-y-1 opacity-0'}"
+            class="np-list-sticky-title truncate text-lg font-bold tracking-tight {scrolled
+              ? ''
+              : 'pointer-events-none'}"
           >
             {t("vault.title")}
           </h2>
@@ -362,7 +370,7 @@
     bind:this={scrollEl}
     class="min-h-0 flex-1 overflow-y-auto {narrow ? 'no-scrollbar' : ''}"
     onscroll={() => {
-      if (narrow) scrolled = (scrollEl?.scrollTop ?? 0) > 36;
+      if (narrow) updateScrollProgress(scrollEl?.scrollTop ?? 0);
     }}
   >
     <div
@@ -373,7 +381,7 @@
     >
       {#if narrow}
         <div class="mb-1 px-0.5">
-          <h1 class="text-[32px] leading-tight font-bold tracking-tight">{t("vault.title")}</h1>
+          <h1 class="np-list-large-title text-[32px] leading-tight font-bold tracking-tight">{t("vault.title")}</h1>
         </div>
       {/if}
       <div

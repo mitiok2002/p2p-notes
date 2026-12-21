@@ -14,7 +14,6 @@
     Shield,
     ShieldCheck,
     Upload,
-    X,
   } from "@lucide/svelte";
   import {
     api,
@@ -280,15 +279,6 @@
       style="background: var(--bg-elevated); border-color: var(--border);"
     >
       <h2 id="vault-settings-title" class="text-[17px] font-bold leading-tight">{t("vset.title")}</h2>
-      <button
-        type="button"
-        class="vs-close-btn"
-        title={t("common.close")}
-        aria-label={t("common.close")}
-        onclick={onback}
-      >
-        <X size={16} />
-      </button>
     </div>
 
     <!-- Scrollable body -->
@@ -1264,21 +1254,6 @@
   }
 
   /* Mobile bottom sheet styles */
-  .vs-close-btn {
-    width: 32px;
-    height: 32px;
-    border-radius: 9999px;
-    background: var(--bg-hover);
-    color: var(--fg-dim);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    transition: color 0.12s, background 0.12s;
-  }
-  .vs-close-btn:active {
-    transform: scale(0.94);
-  }
   .vs-card {
     overflow: hidden;
     border-radius: 20px;
@@ -1302,7 +1277,7 @@
     font-size: 12.5px;
     font-weight: 500;
     color: var(--fg-dim);
-    transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    transition: background 150ms var(--ease-out), color 150ms var(--ease-out), box-shadow 150ms var(--ease-out);
   }
   .vs-seg-btn.active {
     background: var(--bg-card);
@@ -1319,7 +1294,7 @@
     align-items: center;
     gap: 12px;
     padding: 13px 16px;
-    transition: background 0.12s ease;
+    transition: background 120ms var(--ease-out);
   }
   .vs-acc-trigger:active {
     background: var(--bg-hover);
@@ -1327,7 +1302,7 @@
   .vs-accordion {
     display: grid;
     grid-template-rows: 0fr;
-    transition: grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: grid-template-rows 220ms var(--ease-out);
   }
   .vs-accordion.open {
     grid-template-rows: 1fr;
@@ -1361,7 +1336,7 @@
     font-weight: 600;
     background: var(--accent);
     color: var(--accent-fg);
-    transition: background 0.12s ease, opacity 0.12s ease;
+    transition: background 120ms var(--ease-out), opacity 120ms var(--ease-out);
   }
   .vs-primary:active {
     background: var(--accent-strong);
@@ -1380,46 +1355,12 @@
     font-weight: 600;
     background: var(--accent);
     color: var(--accent-fg);
-    transition: transform 0.1s ease, opacity 0.12s ease;
+    transition: transform 140ms var(--ease-out), opacity 120ms var(--ease-out);
   }
   .vs-pill-primary:active {
-    transform: scale(0.96);
+    transform: scale(0.97);
   }
   .vs-pill-primary:disabled {
     opacity: 0.5;
-  }
-  .np-switch {
-    width: 42px;
-    height: 24px;
-    border-radius: 9999px;
-    background: rgba(15, 45, 45, 0.22);
-    position: relative;
-    transition: background 150ms;
-    flex-shrink: 0;
-  }
-  :global([data-theme="dark"]) .np-switch {
-    background: rgba(255, 255, 255, 0.22);
-  }
-  .np-switch::after {
-    content: "";
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 18px;
-    height: 18px;
-    border-radius: 9999px;
-    background: #ffffff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
-  }
-  .np-switch[aria-checked="true"] {
-    background: var(--accent);
-  }
-  .np-switch[aria-checked="true"]::after {
-    transform: translateX(18px);
-  }
-  .np-switch:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
   }
 </style>

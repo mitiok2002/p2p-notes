@@ -58,6 +58,9 @@
 
     popoverEl.style.top = `${Math.round(top)}px`;
     popoverEl.style.left = `${Math.round(left)}px`;
+    const originY = fitsBelow || !fitsAbove ? "top" : "bottom";
+    const originX = Math.max(0, Math.min(popW, tr.left + tr.width / 2 - left));
+    popoverEl.style.transformOrigin = `${Math.round(originX)}px ${originY}`;
   }
 
   function hide() {

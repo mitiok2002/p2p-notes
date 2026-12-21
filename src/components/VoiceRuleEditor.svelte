@@ -258,7 +258,7 @@
     </span>
     <button
       type="button"
-      class="rule-switch"
+      class="np-switch"
       role="switch"
       aria-checked={keepRaw}
       aria-label={t("voice.rules.editorKeepRaw")}
@@ -331,37 +331,6 @@
     color: var(--accent-strong);
     font-weight: 600;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
-  }
-
-  .rule-switch {
-    width: 42px;
-    height: 24px;
-    border-radius: 9999px;
-    background: rgba(15, 45, 45, 0.22);
-    position: relative;
-    transition: background 150ms;
-    flex-shrink: 0;
-  }
-  :global([data-theme="dark"]) .rule-switch {
-    background: rgba(255, 255, 255, 0.22);
-  }
-  .rule-switch::after {
-    content: "";
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 18px;
-    height: 18px;
-    border-radius: 9999px;
-    background: #ffffff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
-  }
-  .rule-switch[aria-checked="true"] {
-    background: var(--accent);
-  }
-  .rule-switch[aria-checked="true"]::after {
-    transform: translateX(18px);
   }
 
   .rule-btn-secondary {

@@ -1501,15 +1501,6 @@
           <h2 id="settings-modal-title" class="text-base font-semibold leading-tight">{t("settings.title")}</h2>
           <p class="mt-0.5 text-xs" style="color: var(--fg-dim)">Notes P2P · v{appVersion ?? "..."}</p>
         </div>
-        <button
-          type="button"
-          class="close-btn"
-          title={t("common.close")}
-          aria-label={t("common.close")}
-          onclick={onclose}
-        >
-          <X size={16} />
-        </button>
       </div>
 
       {@render settingsContent()}
@@ -1716,41 +1707,6 @@
   .hotkey-reset-btn:hover {
     background: var(--bg-hover);
     color: var(--fg);
-  }
-
-  .np-switch {
-    width: 42px;
-    height: 24px;
-    border-radius: 9999px;
-    background: rgba(15, 45, 45, 0.22);
-    position: relative;
-    transition: background 150ms;
-    flex-shrink: 0;
-  }
-  :global([data-theme="dark"]) .np-switch {
-    background: rgba(255, 255, 255, 0.22);
-  }
-  .np-switch::after {
-    content: "";
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: 18px;
-    height: 18px;
-    border-radius: 9999px;
-    background: #ffffff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
-  }
-  .np-switch[aria-checked="true"] {
-    background: var(--accent);
-  }
-  .np-switch[aria-checked="true"]::after {
-    transform: translateX(18px);
-  }
-  .np-switch:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
   }
 
   .rule-icon-btn {

@@ -108,8 +108,16 @@
   let clearConfirm = $state<{ message: string; action: () => Promise<void> } | null>(null);
 
   // Mobile collapsing header & local search state
+  let narrowRootEl = $state<HTMLElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let scrolled = $state(false);
+
+  function updateScrollProgress(top: number) {
+    const p = Math.max(0, Math.min(1, (top - 8) / 44));
+    narrowRootEl?.style.setProperty("--list-title-p", p.toFixed(3));
+    const isScrolled = top > 24;
+    if (isScrolled !== scrolled) scrolled = isScrolled;
+  }
   let searchOpen = $state(false);
   let searchQuery = $state("");
   let searchInputEl = $state<HTMLInputElement | null>(null);
@@ -694,8 +702,8 @@
               <div class="flex w-full items-center gap-2 pl-6">
                 <div class="h-1 flex-1 overflow-hidden rounded-full" style="background: var(--border)">
                   <div
-                    class="h-full rounded-full transition-all"
-                    style="width: {pct}%; background: var(--accent-strong)"
+                    class="h-full w-full origin-left rounded-full"
+                    style="transform: scaleX({pct / 100}); background: var(--accent-strong); transition: transform 200ms var(--ease-out);"
                   ></div>
                 </div>
                 <span class="text-[10.5px] tabular-nums" style="color: var(--fg-dim)">{done}/{total}</span>
@@ -711,13 +719,14 @@
 
   <!-- Task list & Quick-Add (unified screen on narrow, right column on desktop) -->
   <main
+    bind:this={narrowRootEl}
     class="relative flex min-w-0 flex-1 flex-col {narrow ? '' : 'safe-top'}"
     style="background: {narrow ? 'var(--bg-list)' : 'var(--bg)'}"
   >
     {#if narrow}
       <!-- Sticky Top Bar: Back (when inside a note list) + collapsing title + Search & Settings -->
       <div
-        class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-all duration-200"
+        class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-[background-color,opacity] duration-200"
         class:np-sticky-blur={scrolled || searchOpen}
         style="padding-top: calc(var(--safe-top) + 6px); background: {scrolled || searchOpen ? 'var(--np-blur-grad)' : 'transparent'};"
       >
@@ -732,15 +741,17 @@
                 onclick={() => {
                   selectSection({ kind: "all" });
                   if (scrollEl) scrollEl.scrollTop = 0;
+                  updateScrollProgress(0);
                 }}
               >
                 <ChevronLeft size={19} />
               </button>
             {/if}
             <h2
-              class="truncate text-lg font-bold tracking-tight transition-all duration-200 {scrolled || searchOpen
-                ? 'translate-y-0 opacity-100'
-                : 'pointer-events-none translate-y-1 opacity-0'}"
+              class="np-list-sticky-title truncate text-lg font-bold tracking-tight {scrolled || searchOpen
+                ? ''
+                : 'pointer-events-none'}"
+              class:force-visible={searchOpen}
             >
               {detailTitle}
             </h2>
@@ -829,7 +840,7 @@
       bind:this={scrollEl}
       class="min-h-0 flex-1 overflow-y-auto {narrow ? 'no-scrollbar' : ''}"
       onscroll={() => {
-        if (narrow) scrolled = (scrollEl?.scrollTop ?? 0) > 36;
+        if (narrow) updateScrollProgress(scrollEl?.scrollTop ?? 0);
       }}
     >
       <div
@@ -841,7 +852,7 @@
         {#if narrow}
           <!-- Large collapsing header (NO counter under title) -->
           <div class="flex items-center justify-between gap-2 px-0.5">
-            <h1 class="truncate text-[32px] leading-tight font-bold tracking-tight">{detailTitle}</h1>
+            <h1 class="np-list-large-title truncate text-[32px] leading-tight font-bold tracking-tight">{detailTitle}</h1>
             {#if section.kind === "note" && selectedChecklist}
               <button
                 type="button"
@@ -987,10 +998,7 @@
                 class="overflow-hidden rounded-[20px]"
                 style="background: var(--bg-card); box-shadow: 0 1px 3px rgba(15, 45, 45, 0.05);"
               >
-                <div
-                  class="flex items-center gap-2 px-4 py-2.5"
-                  style="border-bottom: {isCollapsed ? 'none' : '1px solid var(--border)'};"
-                >
+                <div class="flex items-center gap-2 px-4 py-2.5">
                   <button
                     type="button"
                     class="flex min-w-0 flex-1 items-center gap-2 text-left"
@@ -1024,8 +1032,9 @@
                     </button>
                   {/if}
                 </div>
-                {#if !isCollapsed}
-                  <ul class="m-task-list-flat">
+                <div class="accordion-body" class:open={!isCollapsed} inert={isCollapsed}>
+                  <div class="accordion-inner">
+                    <ul class="m-task-list-flat" style="border-top: 1px solid var(--border);">
                     {#each grp.items as item (item.key)}
                       {#if item.kind === "quick"}
                         <li
@@ -1164,8 +1173,9 @@
                         </li>
                       {/if}
                     {/each}
-                  </ul>
-                {/if}
+                    </ul>
+                  </div>
+                </div>
               </section>
             {:else}
             <section class="flex flex-col gap-1.5">
@@ -1591,15 +1601,6 @@
       style="background: var(--bg-elevated); border-color: var(--border);"
     >
       <h3 id="task-lists-sheet-title" class="text-base font-semibold">{t("tasks.noteLists")}</h3>
-      <button
-        type="button"
-        class="inline-flex h-8 w-8 items-center justify-center rounded-full"
-        style="background: var(--bg-hover); color: var(--fg-dim)"
-        aria-label={t("common.close")}
-        onclick={() => (listsSheetOpen = false)}
-      >
-        <X size={16} />
-      </button>
     </div>
     <div
       class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-4 pt-3"
@@ -1610,7 +1611,7 @@
         {@const pct = nl.items.length > 0 ? Math.round((doneCount / nl.items.length) * 100) : 0}
         <button
           type="button"
-          class="flex w-full flex-col gap-2 rounded-2xl p-3.5 text-left transition-transform active:scale-[0.99]"
+          class="flex w-full flex-col gap-2 rounded-2xl p-3.5 text-left transition-transform active:scale-[0.97]"
           style="background: var(--bg-card);"
           onclick={() => {
             listsSheetOpen = false;
@@ -1889,10 +1890,10 @@
     white-space: nowrap;
     flex-shrink: 0;
     box-shadow: 0 1px 3px rgba(15, 45, 45, 0.06);
-    transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+    transition: background 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out);
   }
   .m-filter-pill:active {
-    transform: scale(0.96);
+    transform: scale(0.97);
   }
   .m-filter-pill.active {
     background: var(--bg-sel);
@@ -2016,7 +2017,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+    transition: transform 140ms var(--ease-out);
   }
   .task-swipe-li:global([data-swipe="right"]) .task-swipe-bg.left,
   .task-swipe-li:global([data-swipe="left"]) .task-swipe-bg.right {
@@ -2031,9 +2032,12 @@
   .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-bg.left .task-swipe-icon,
   .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-bg.right .task-swipe-icon {
     transform: scale(1.16);
-    transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+    transition: transform 150ms var(--ease-out);
   }
   @media (prefers-reduced-motion: reduce) {
+    .accordion-body,
+    .check-box,
+    .task-row .np-editor-body,
     .task-swipe-icon,
     .task-swipe-li:global([data-swipe="right"]) .task-swipe-bg.left .task-swipe-icon,
     .task-swipe-li:global([data-swipe="left"]) .task-swipe-bg.right .task-swipe-icon,
@@ -2042,6 +2046,32 @@
       transform: none;
       transition: none;
     }
+    .check-box.checked {
+      animation: none;
+    }
+  }
+  .accordion-body {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      grid-template-rows 220ms var(--ease-out),
+      opacity 180ms var(--ease-out),
+      visibility 0ms linear 220ms;
+  }
+  .accordion-body.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    visibility: visible;
+    transition:
+      grid-template-rows 220ms var(--ease-out),
+      opacity 180ms var(--ease-out),
+      visibility 0ms linear 0ms;
+  }
+  .accordion-inner {
+    overflow: hidden;
+    min-height: 0;
   }
   .check-box {
     position: relative;
@@ -2056,10 +2086,29 @@
     flex: none;
     color: var(--accent-fg);
     background: var(--bg);
+    transition:
+      background-color 140ms var(--ease-out),
+      border-color 140ms var(--ease-out),
+      transform 140ms var(--ease-out);
+  }
+  .check-box:active {
+    transform: scale(0.95);
   }
   .check-box.checked {
     background: var(--accent);
     border-color: var(--accent);
+    animation: taskCheckPop 160ms var(--ease-out);
+  }
+  @keyframes taskCheckPop {
+    0% {
+      transform: scale(0.88);
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
+  .task-row .np-editor-body {
+    transition: opacity 140ms var(--ease-out), color 140ms var(--ease-out);
   }
   .due-picker-wrap :global(.due-chip) {
     display: inline-flex;

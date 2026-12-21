@@ -170,6 +170,9 @@ code,
 }
 
 :root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --safe-top: max(env(safe-area-inset-top, 0px), var(--native-inset-top, 0px));
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--native-inset-bottom, 0px));
   --safe-left: max(env(safe-area-inset-left, 0px), var(--native-inset-left, 0px));
@@ -198,13 +201,8 @@ select:focus-visible,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  html {
+    scroll-behavior: auto;
   }
 }
 
@@ -245,6 +243,60 @@ dialog.np-dialog.np-dialog-fullscreen {
   padding-bottom: calc(1rem + var(--safe-bottom));
 }
 
+dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen) {
+  opacity: 0;
+  transform: scale(0.96);
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out),
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
+}
+dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen)[open] {
+  opacity: 1;
+  transform: scale(1);
+}
+dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen)::backdrop {
+  opacity: 0;
+  transition:
+    opacity 200ms var(--ease-out),
+    overlay 200ms allow-discrete,
+    display 200ms allow-discrete;
+}
+dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen)[open]::backdrop {
+  opacity: 1;
+}
+@starting-style {
+  dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen)[open] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen)[open]::backdrop {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen) {
+    transform: scale(1);
+    transition:
+      opacity 140ms var(--ease-out),
+      overlay 140ms allow-discrete,
+      display 140ms allow-discrete;
+  }
+  dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen)::backdrop {
+    transition:
+      opacity 140ms var(--ease-out),
+      overlay 140ms allow-discrete,
+      display 140ms allow-discrete;
+  }
+  @starting-style {
+    dialog.np-dialog:not(.np-dialog-sheet):not(.np-dialog-fullscreen)[open] {
+      opacity: 0;
+      transform: scale(1);
+    }
+  }
+}
+
 dialog.np-dialog.np-dialog-sheet {
   width: 100vw;
   max-width: 100vw;
@@ -259,19 +311,40 @@ dialog.np-dialog.np-dialog-sheet {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  transform: translate3d(0, 100%, 0);
+  transition:
+    transform 220ms var(--ease-drawer),
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+dialog.np-dialog.np-dialog-sheet[open] {
   transform: translate3d(0, 0, 0);
-  transition: transform 0.34s cubic-bezier(0.32, 0.72, 0, 1);
+  transition:
+    transform 340ms var(--ease-drawer),
+    overlay 340ms allow-discrete,
+    display 340ms allow-discrete;
 }
 dialog.np-dialog.np-dialog-sheet::backdrop {
   background: rgba(10, 16, 16, 0.48);
+  opacity: 0;
+  transition:
+    opacity 200ms var(--ease-drawer),
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+dialog.np-dialog.np-dialog-sheet[open]::backdrop {
   opacity: var(--sheet-backdrop-opacity, 1);
-  transition: opacity var(--sheet-backdrop-duration, 240ms) cubic-bezier(0.32, 0.72, 0, 1);
+  transition:
+    opacity var(--sheet-backdrop-duration, 240ms) var(--ease-drawer),
+    overlay 340ms allow-discrete,
+    display 340ms allow-discrete;
 }
 dialog.np-dialog.np-dialog-sheet[data-sheet-dragging="true"]::backdrop {
   transition: none;
 }
 dialog.np-dialog.np-dialog-sheet:not([open]) {
   display: none;
+  pointer-events: none;
 }
 @starting-style {
   dialog.np-dialog.np-dialog-sheet[open] {
@@ -283,7 +356,19 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
 }
 @media (prefers-reduced-motion: reduce) {
   dialog.np-dialog.np-dialog-sheet {
-    transition: opacity 0.12s ease-out;
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+    transition:
+      opacity 120ms var(--ease-out),
+      overlay 120ms allow-discrete,
+      display 120ms allow-discrete;
+  }
+  dialog.np-dialog.np-dialog-sheet[open] {
+    opacity: 1;
+    transition:
+      opacity 120ms var(--ease-out),
+      overlay 120ms allow-discrete,
+      display 120ms allow-discrete;
   }
   @starting-style {
     dialog.np-dialog.np-dialog-sheet[open] {
@@ -322,11 +407,11 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   box-shadow: var(--np-btn-shadow);
   color: var(--fg);
   flex-shrink: 0;
-  transition: transform 0.14s ease, background 0.14s ease;
+  transition: transform 140ms var(--ease-out), background 140ms var(--ease-out);
   touch-action: manipulation;
 }
 .np-circle-btn:active {
-  transform: scale(0.93);
+  transform: scale(0.95);
 }
 
 .np-fab-btn {
@@ -339,7 +424,7 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   background: var(--accent);
   color: var(--accent-fg);
   box-shadow: var(--np-fab-shadow);
-  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.16s ease;
+  transition: transform 140ms var(--ease-out);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -348,8 +433,7 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
 }
 .np-fab-btn:active,
 .np-fab-btn.holding {
-  transform: scale(0.92);
-  filter: brightness(0.95);
+  transform: scale(0.95);
 }
 
 .np-sticky-blur {
@@ -357,47 +441,109 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   -webkit-backdrop-filter: blur(16px) saturate(140%);
 }
 
-.np-sheet-anim {
-  animation: npSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+.np-list-sticky-title {
+  transform-origin: left center;
+  opacity: var(--list-title-p, 0);
+  transform: translate3d(0, calc((1 - var(--list-title-p, 0)) * 14px), 0)
+    scale(calc(0.92 + 0.08 * var(--list-title-p, 0)));
+  transition: none;
 }
-@keyframes npSlideUp {
-  from {
-    transform: translateY(100%);
-    opacity: 0.7;
+.np-list-sticky-title.force-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+}
+.np-list-large-title {
+  transform-origin: left top;
+  opacity: calc(1 - var(--list-title-p, 0) * 0.75);
+  transform: scale(calc(1 - var(--list-title-p, 0) * 0.05));
+}
+@media (prefers-reduced-motion: reduce) {
+  .np-list-sticky-title,
+  .np-list-large-title {
+    transform: none;
   }
-  to {
-    transform: translateY(0);
-    opacity: 1;
+  .np-list-sticky-title.force-visible {
+    transform: none;
+    transition: opacity 140ms var(--ease-out);
   }
 }
 
 .np-pop-anim {
-  animation: npPopIn 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
 }
-@keyframes npPopIn {
-  from {
+@starting-style {
+  .np-pop-anim {
     opacity: 0;
-    transform: translateY(8px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 6px, 0) scale(0.97);
   }
 }
 
-.np-voice-pulse {
-  animation: npPulseRing 1.3s ease-in-out infinite;
+.np-toast-anim {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
 }
-@keyframes npPulseRing {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 0.9;
+@starting-style {
+  .np-toast-anim {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
   }
-  50% {
-    transform: scale(1.22);
-    opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-pop-anim,
+  .np-toast-anim {
+    transition: opacity 140ms var(--ease-out);
   }
+  @starting-style {
+    .np-pop-anim {
+      opacity: 0;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    .np-toast-anim {
+      opacity: 0;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+}
+
+/* shared toggle switch */
+.np-switch {
+  width: 42px;
+  height: 24px;
+  border-radius: 9999px;
+  background: rgba(15, 45, 45, 0.22);
+  position: relative;
+  transition: background 150ms var(--ease-out);
+  flex-shrink: 0;
+}
+[data-theme="dark"] .np-switch {
+  background: rgba(255, 255, 255, 0.22);
+}
+.np-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 150ms var(--ease-out);
+}
+.np-switch[aria-checked="true"] {
+  background: var(--accent);
+}
+.np-switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+.np-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* native popovers & mobile drawers */
@@ -411,9 +557,41 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   color: var(--fg);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
   z-index: 60;
+  opacity: 0;
+  transform: scale(0.95);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out),
+    display 160ms allow-discrete,
+    overlay 160ms allow-discrete;
+}
+[popover].np-popover:popover-open {
+  opacity: 1;
+  transform: scale(1);
+}
+@starting-style {
+  [popover].np-popover:popover-open {
+    opacity: 0;
+    transform: scale(0.95);
+  }
 }
 [data-theme="dark"] [popover].np-popover {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+@media (prefers-reduced-motion: reduce) {
+  [popover].np-popover {
+    transform: scale(1);
+    transition:
+      opacity 120ms var(--ease-out),
+      display 120ms allow-discrete,
+      overlay 120ms allow-discrete;
+  }
+  @starting-style {
+    [popover].np-popover:popover-open {
+      opacity: 0;
+      transform: scale(1);
+    }
+  }
 }
 
 .np-drawer-backdrop {
@@ -423,6 +601,13 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   background: rgba(10, 16, 16, 0.44);
   display: flex;
   overscroll-behavior: contain;
+  opacity: 1;
+  transition: opacity 260ms var(--ease-drawer);
+}
+.np-drawer-backdrop.closing {
+  opacity: 0;
+  pointer-events: none;
+  transition-duration: 200ms;
 }
 .np-drawer-panel {
   height: 100%;
@@ -434,6 +619,37 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transform: translate3d(0, 0, 0);
+  transition: transform 280ms var(--ease-drawer);
+}
+.np-drawer-backdrop.closing .np-drawer-panel {
+  transform: translate3d(-100%, 0, 0);
+  transition-duration: 200ms;
+}
+@starting-style {
+  .np-drawer-backdrop {
+    opacity: 0;
+  }
+  .np-drawer-panel {
+    transform: translate3d(-100%, 0, 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .np-drawer-backdrop,
+  .np-drawer-panel {
+    transition: opacity 140ms var(--ease-out);
+  }
+  .np-drawer-backdrop.closing .np-drawer-panel {
+    transform: translate3d(0, 0, 0);
+    opacity: 0;
+    transition-duration: 120ms;
+  }
+  @starting-style {
+    .np-drawer-panel {
+      transform: translate3d(0, 0, 0);
+      opacity: 0;
+    }
+  }
 }
 [data-theme="dark"] .np-drawer-panel {
   box-shadow: 8px 0 32px rgba(0, 0, 0, 0.48);
@@ -888,10 +1104,13 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   touch-action: none;
 }
 .audio-fill {
+  width: 100%;
   height: 100%;
   background: var(--accent);
   border-radius: 9999px;
-  transition: width 120ms linear;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 120ms linear;
 }
 .audio-foot {
   margin-top: 5px;

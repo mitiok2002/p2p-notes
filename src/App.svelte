@@ -62,6 +62,34 @@
   // mobile navigation: list vs editor, slide-over folders drawer, and back stack
   let pane = $state<"list" | "editor">("list");
   let drawerOpen = $state(false);
+  let drawerClosing = $state(false);
+  let drawerCloseTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function openDrawer() {
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = undefined;
+    drawerClosing = false;
+    drawerOpen = true;
+  }
+
+  function closeDrawer() {
+    if (!drawerOpen || drawerClosing) return;
+    drawerClosing = true;
+    clearTimeout(drawerCloseTimer);
+    const ms = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 120 : 200;
+    drawerCloseTimer = setTimeout(() => {
+      drawerCloseTimer = undefined;
+      drawerOpen = false;
+      drawerClosing = false;
+    }, ms);
+  }
+
+  function resetDrawerImmediate() {
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = undefined;
+    drawerClosing = false;
+    drawerOpen = false;
+  }
   let editorReturnView = $state<View | null>(null);
   let hasHistoryTrap = $state(false);
   let programmaticBack = $state(false);
@@ -146,6 +174,7 @@
       bgHoldReleasedBeforeReady = false;
       bgHudOutcome = "pending";
       clearBgHudTimers();
+      clearTimeout(drawerCloseTimer);
       emitVoiceHudState({ status: "idle" });
       void api.hideVoiceHud().catch(() => {});
     }, delayMs);
@@ -466,11 +495,11 @@
     medium = mediumQuery.matches;
     const onNarrowChange = (e: MediaQueryListEvent) => {
       narrow = e.matches;
-      if (!e.matches && !medium) drawerOpen = false;
+      if (!e.matches && !medium) resetDrawerImmediate();
     };
     const onMediumChange = (e: MediaQueryListEvent) => {
       medium = e.matches;
-      if (!e.matches && !narrow) drawerOpen = false;
+      if (!e.matches && !narrow) resetDrawerImmediate();
     };
     narrowQuery.addEventListener("change", onNarrowChange);
     mediumQuery.addEventListener("change", onMediumChange);
@@ -625,6 +654,7 @@
       cleanedGlobal = true;
       for (const f of globalUnlisteners) f();
       clearBgHudTimers();
+      clearTimeout(drawerCloseTimer);
       stopUpdater();
       stopVoice();
       clearTimeout(startupRetryTimer);
@@ -715,7 +745,7 @@
       return;
     }
     if (drawerOpen) {
-      drawerOpen = false;
+      closeDrawer();
       return;
     }
     if (pane === "editor" && selected !== null) {
@@ -1337,7 +1367,7 @@
     }
     if (e.key === "Escape" && (narrow || medium) && drawerOpen && !document.querySelector("dialog[open]")) {
       e.preventDefault();
-      drawerOpen = false;
+      closeDrawer();
       return;
     }
 
@@ -1456,7 +1486,7 @@
           onactiveNoteChange={(nid) => (activeTasksNoteId = nid)}
           hasUpdate={Boolean(updater.available)}
           onopenSettings={() => (settingsOpen = true)}
-          onbackToSidebar={() => (drawerOpen = true)}
+          onbackToSidebar={openDrawer}
           onopenDetail={() => {
             pane = "editor";
           }}
@@ -1513,8 +1543,8 @@
           onvoice={async (res) => {
             await createVoiceNote(res, inVault);
           }}
-          onback={() => (drawerOpen = true)}
-          onopenDrawer={() => (drawerOpen = true)}
+          onback={openDrawer}
+          onopenDrawer={openDrawer}
           onopenSettings={() => (settingsOpen = true)}
           onselectTag={selectTag}
           onselectFolder={(folderId) => selectView(folderId ? { kind: "folder", id: folderId } : { kind: "all" })}
@@ -1534,7 +1564,7 @@
               {info}
               {narrow}
               showDrawerToggle={medium}
-              onopenDrawer={() => (drawerOpen = true)}
+              onopenDrawer={openDrawer}
               tick={devicesTick}
               onback={back}
               onerror={showError}
@@ -1545,7 +1575,7 @@
               {narrow}
               showDrawerToggle={medium}
               hasUpdate={Boolean(updater.available)}
-              onopenDrawer={() => (drawerOpen = true)}
+              onopenDrawer={openDrawer}
               onopenSettings={() => (settingsOpen = true)}
               onback={back}
               hold={(on) => (gateHold = on)}
@@ -1652,9 +1682,10 @@
 {#if (narrow || medium) && drawerOpen}
   <div
     class="np-drawer-backdrop"
+    class:closing={drawerClosing}
     role="presentation"
     onclick={(e) => {
-      if (e.target === e.currentTarget) drawerOpen = false;
+      if (e.target === e.currentTarget) closeDrawer();
     }}
   >
     <div
@@ -1678,26 +1709,26 @@
         vaultOpen={vault?.unlocked ?? false}
         hasUpdate={Boolean(updater.available)}
         onselect={(v) => {
-          drawerOpen = false;
+          closeDrawer();
           selectView(v);
         }}
         onselectTag={(tg) => {
-          drawerOpen = false;
+          closeDrawer();
           selectTag(tg);
         }}
         onopenSettings={() => {
-          drawerOpen = false;
+          closeDrawer();
           settingsOpen = true;
         }}
         oncreateFolder={(parentId) => {
-          drawerOpen = false;
+          closeDrawer();
           openCreateFolder(parentId);
         }}
         oneditFolder={(folder) => {
-          drawerOpen = false;
+          closeDrawer();
           openEditFolder(folder);
         }}
-        oncloseDrawer={() => (drawerOpen = false)}
+        oncloseDrawer={closeDrawer}
         onerror={showError}
         onchanged={() => {
           refreshFolders();
@@ -1753,67 +1784,72 @@
 <ConfirmDialog />
 <VoiceModelDialog />
 
-{#if updater.available && !updater.dismissedBanner && !settingsOpen}
-  <div
-    class="fixed z-40 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg {narrow
-      ? 'inset-x-3'
-      : 'right-4 max-w-sm'}"
-    style="bottom: calc(0.75rem + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
-    role="status"
-  >
-    <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>
-    <span class="min-w-0 flex-1 truncate font-medium">
-      {t("update.available", { version: updater.available.version })}
-    </span>
-    <button
-      type="button"
-      class="shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold"
-      style="background: var(--accent); color: var(--accent-fg)"
-      onclick={() => (settingsOpen = true)}
-    >
-      {t("update.bannerAction")}
-    </button>
-    <button
-      type="button"
-      class="shrink-0 rounded-md p-1"
-      style="color: var(--fg-dim)"
-      title={t("common.close")}
-      aria-label={t("common.close")}
-      onclick={dismissUpdateBanner}
-    >
-      <X size={15} />
-    </button>
-  </div>
-{/if}
-
-{#if toastText}
-  {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
-  <div
-    class="fixed left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg border px-4 py-2 text-sm shadow-lg"
-    style="bottom: calc({hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
-    role="status"
-  >
-    {toastText}
-  </div>
-{/if}
-
 <svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} onpointerdown={onActivity} />
 
-{#if error}
-  {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
+{#if (updater.available && !updater.dismissedBanner && !settingsOpen) || toastText || error}
   <div
-    class="fixed left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2 text-sm shadow-lg"
-    style="bottom: calc({toastText && hasNarrowBanner ? '7.5rem' : toastText || hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--danger-solid); color: var(--danger-fg)"
-    role="alert"
+    class="pointer-events-none fixed inset-x-0 z-50 flex flex-col items-center gap-2 px-3"
+    style="bottom: calc(0.75rem + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom));"
   >
-    <span class="min-w-0 flex-1">{error}</span>
-    <button
-      type="button"
-      class="shrink-0 rounded p-0.5 opacity-85 hover:opacity-100"
-      aria-label={t("common.close")}
-      onclick={dismissError}
-    >
-      <X size={15} />
-    </button>
+    {#if error}
+      <div
+        class="np-toast-anim pointer-events-auto flex max-w-[90vw] items-center gap-2 rounded-lg px-4 py-2 text-sm shadow-lg"
+        style="background: var(--danger-solid); color: var(--danger-fg)"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1">{error}</span>
+        <button
+          type="button"
+          class="shrink-0 rounded p-0.5 opacity-85 hover:opacity-100"
+          aria-label={t("common.close")}
+          onclick={dismissError}
+        >
+          <X size={15} />
+        </button>
+      </div>
+    {/if}
+
+    {#if toastText}
+      <div
+        class="np-toast-anim pointer-events-auto max-w-[90vw] rounded-lg border px-4 py-2 text-sm shadow-lg"
+        style="background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
+        role="status"
+      >
+        {toastText}
+      </div>
+    {/if}
+
+    {#if updater.available && !updater.dismissedBanner && !settingsOpen}
+      <div
+        class="np-toast-anim pointer-events-auto flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg {narrow
+          ? 'w-full'
+          : 'self-end max-w-sm'}"
+        style="background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
+        role="status"
+      >
+        <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>
+        <span class="min-w-0 flex-1 truncate font-medium">
+          {t("update.available", { version: updater.available.version })}
+        </span>
+        <button
+          type="button"
+          class="shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold"
+          style="background: var(--accent); color: var(--accent-fg)"
+          onclick={() => (settingsOpen = true)}
+        >
+          {t("update.bannerAction")}
+        </button>
+        <button
+          type="button"
+          class="shrink-0 rounded-md p-1"
+          style="color: var(--fg-dim)"
+          title={t("common.close")}
+          aria-label={t("common.close")}
+          onclick={dismissUpdateBanner}
+        >
+          <X size={15} />
+        </button>
+      </div>
+    {/if}
   </div>
 {/if}
