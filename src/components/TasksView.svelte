@@ -14,6 +14,7 @@
     Menu,
     Pencil,
     Plus,
+    RotateCcw,
     Search,
     Settings,
     Trash2,
@@ -26,6 +27,7 @@
   } from "../lib/api";
   import { formatDueDate, t, todayIso } from "../lib/i18n";
   import { sheetSwipe } from "../lib/sheetSwipe";
+  import { swipeRow } from "../lib/swipeRow";
   import DueDatePopover from "./DueDatePopover.svelte";
   import MiniCalendar from "./MiniCalendar.svelte";
   import ModalDialog from "./ModalDialog.svelte";
@@ -1025,93 +1027,141 @@
                 {#if !isCollapsed}
                   <ul class="m-task-list-flat">
                     {#each grp.items as item (item.key)}
-                      <li class="task-row m-task-row">
-                        <button
-                          type="button"
-                          role="checkbox"
-                          aria-checked={item.done}
-                          aria-label={t("tasks.toggleTask")}
-                          aria-describedby="task-text-{item.key}"
-                          class="check-box circle"
-                          class:checked={item.done}
-                          onclick={() => toggleItem(item)}
+                      {#if item.kind === "quick"}
+                        <li
+                          class="task-swipe-li"
+                          use:swipeRow={{
+                            enabled: narrow && editingId !== item.id,
+                            onSwipeRight: () => void toggleItem(item),
+                            onSwipeLeft: () => void removeQuickTask(item.id),
+                          }}
                         >
-                          {#if item.done}<Check size={12} strokeWidth={3} />{/if}
-                        </button>
-                        <div class="flex min-w-0 flex-1 flex-col gap-1">
-                          {#if item.kind === "quick" && editingId === item.id}
-                            <input
-                              class="np-editor-body w-full rounded border px-1.5 py-0.5 text-sm outline-none"
-                              style="border-color: var(--accent); background: var(--bg)"
-                              aria-label={t("tasks.editTask")}
-                              bind:value={editText}
-                              use:focusEl
-                              onblur={() => saveQuickEdit(item)}
-                              onkeydown={(e) => {
-                                if (e.key === "Enter") {
-                                  e.preventDefault();
-                                  saveQuickEdit(item);
-                                }
-                                if (e.key === "Escape") editingId = null;
-                              }}
-                            />
-                          {:else if item.kind === "quick"}
-                            <button
-                              id="task-text-{item.key}"
-                              type="button"
-                              class="np-editor-body block w-full text-left text-sm leading-snug break-words"
-                              onclick={() => {
-                                editingId = item.id;
-                                editText = item.text;
-                              }}
-                            >
-                              {item.text || t("common.untitled")}
-                            </button>
-                          {:else}
-                            <span id="task-text-{item.key}" class="np-editor-body block text-sm leading-snug break-words">
-                              {item.text || t("common.untitled")}
+                          <div class="task-swipe-bg left tone-ok" aria-hidden="true">
+                            <span class="task-swipe-icon">
+                              {#if item.done}<RotateCcw size={16} />{:else}<Check size={16} strokeWidth={2.5} />{/if}
                             </span>
-                          {/if}
-                          <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
-                            <DueDatePopover
-                              value={item.due}
-                              onselect={(iso) => setItemDue(item, iso)}
-                              triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
-                              triggerTitle={t("tasks.setDue")}
-                              triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
-                              triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
-                              showClear={item.due !== null}
-                            />
-                            {#if item.kind === "quick"}
-                              <div class="ml-auto flex items-center gap-0.5">
-                                {#if editingId !== item.id}
+                            <span>{item.done ? t("tasks.swipeUndo") : t("tasks.swipeDone")}</span>
+                          </div>
+                          <div class="task-swipe-bg right tone-danger" aria-hidden="true">
+                            <span>{t("tasks.swipeDelete")}</span>
+                            <span class="task-swipe-icon">
+                              <Trash2 size={16} />
+                            </span>
+                          </div>
+                          <div class="task-row m-task-row task-swipe-fg" data-swipe-fg>
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={item.done}
+                              aria-label={t("tasks.toggleTask")}
+                              aria-describedby="task-text-{item.key}"
+                              class="check-box circle"
+                              class:checked={item.done}
+                              onclick={() => toggleItem(item)}
+                            >
+                              {#if item.done}<Check size={12} strokeWidth={3} />{/if}
+                            </button>
+                            <div class="flex min-w-0 flex-1 flex-col gap-1">
+                              {#if editingId === item.id}
+                                <input
+                                  class="np-editor-body w-full rounded border px-1.5 py-0.5 text-sm outline-none"
+                                  style="border-color: var(--accent); background: var(--bg)"
+                                  aria-label={t("tasks.editTask")}
+                                  bind:value={editText}
+                                  use:focusEl
+                                  onblur={() => saveQuickEdit(item)}
+                                  onkeydown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      saveQuickEdit(item);
+                                    }
+                                    if (e.key === "Escape") editingId = null;
+                                  }}
+                                />
+                              {:else}
+                                <button
+                                  id="task-text-{item.key}"
+                                  type="button"
+                                  class="np-editor-body block w-full text-left text-sm leading-snug break-words"
+                                  onclick={() => {
+                                    editingId = item.id;
+                                    editText = item.text;
+                                  }}
+                                >
+                                  {item.text || t("common.untitled")}
+                                </button>
+                              {/if}
+                              <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
+                                <DueDatePopover
+                                  value={item.due}
+                                  onselect={(iso) => setItemDue(item, iso)}
+                                  triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                                  triggerTitle={t("tasks.setDue")}
+                                  triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                                  triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
+                                  showClear={item.due !== null}
+                                />
+                                <div class="ml-auto flex items-center gap-0.5">
+                                  {#if editingId !== item.id}
+                                    <button
+                                      type="button"
+                                      class="del-btn"
+                                      aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
+                                      title={t("tasks.editTask")}
+                                      onclick={() => {
+                                        editingId = item.id;
+                                        editText = item.text;
+                                      }}
+                                    >
+                                      <Pencil size={14} />
+                                    </button>
+                                  {/if}
                                   <button
                                     type="button"
                                     class="del-btn"
-                                    aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
-                                    title={t("tasks.editTask")}
-                                    onclick={() => {
-                                      editingId = item.id;
-                                      editText = item.text;
-                                    }}
+                                    aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
+                                    title={t("common.delete")}
+                                    onclick={() => removeQuickTask(item.id)}
                                   >
-                                    <Pencil size={14} />
+                                    <X size={14} />
                                   </button>
-                                {/if}
-                                <button
-                                  type="button"
-                                  class="del-btn"
-                                  aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
-                                  title={t("common.delete")}
-                                  onclick={() => removeQuickTask(item.id)}
-                                >
-                                  <X size={14} />
-                                </button>
+                                </div>
                               </div>
-                            {/if}
+                            </div>
                           </div>
-                        </div>
-                      </li>
+                        </li>
+                      {:else}
+                        <li class="task-row m-task-row">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={item.done}
+                            aria-label={t("tasks.toggleTask")}
+                            aria-describedby="task-text-{item.key}"
+                            class="check-box circle"
+                            class:checked={item.done}
+                            onclick={() => toggleItem(item)}
+                          >
+                            {#if item.done}<Check size={12} strokeWidth={3} />{/if}
+                          </button>
+                          <div class="flex min-w-0 flex-1 flex-col gap-1">
+                            <span id="task-text-{item.key}" class="np-editor-body block text-sm leading-snug break-words">
+                              {item.text || t("common.untitled")}
+                            </span>
+                            <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
+                              <DueDatePopover
+                                value={item.due}
+                                onselect={(iso) => setItemDue(item, iso)}
+                                triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                                triggerTitle={t("tasks.setDue")}
+                                triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                                triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
+                                showClear={item.due !== null}
+                              />
+                            </div>
+                          </div>
+                        </li>
+                      {/if}
                     {/each}
                   </ul>
                 {/if}
@@ -1133,6 +1183,112 @@
                   : "border-color: var(--border); background: var(--bg-list)"}
               >
                 {#each grp.items as item (item.key)}
+                  {#if narrow && item.kind === "quick"}
+                    <li
+                      class="task-swipe-li"
+                      use:swipeRow={{
+                        enabled: narrow && editingId !== item.id,
+                        onSwipeRight: () => void toggleItem(item),
+                        onSwipeLeft: () => void removeQuickTask(item.id),
+                      }}
+                    >
+                      <div class="task-swipe-bg left tone-ok" aria-hidden="true">
+                        <span class="task-swipe-icon">
+                          {#if item.done}<RotateCcw size={16} />{:else}<Check size={16} strokeWidth={2.5} />{/if}
+                        </span>
+                        <span>{item.done ? t("tasks.swipeUndo") : t("tasks.swipeDone")}</span>
+                      </div>
+                      <div class="task-swipe-bg right tone-danger" aria-hidden="true">
+                        <span>{t("tasks.swipeDelete")}</span>
+                        <span class="task-swipe-icon">
+                          <Trash2 size={16} />
+                        </span>
+                      </div>
+                      <div class="task-row m-task-row task-swipe-fg" data-swipe-fg>
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={item.done}
+                          aria-label={t("tasks.toggleTask")}
+                          aria-describedby="task-text-{item.key}"
+                          class="check-box circle"
+                          class:checked={item.done}
+                          onclick={() => toggleItem(item)}
+                        >
+                          {#if item.done}<Check size={12} strokeWidth={3} />{/if}
+                        </button>
+
+                        <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                          <div class="min-w-0 flex-1">
+                            {#if editingId === item.id}
+                              <input
+                                class="np-editor-body w-full rounded border px-1.5 py-0.5 text-sm outline-none"
+                                style="border-color: var(--accent); background: var(--bg)"
+                                aria-label={t("tasks.editTask")}
+                                bind:value={editText}
+                                use:focusEl
+                                onblur={() => saveQuickEdit(item)}
+                                onkeydown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    saveQuickEdit(item);
+                                  }
+                                  if (e.key === "Escape") editingId = null;
+                                }}
+                              />
+                            {:else}
+                              <button
+                                id="task-text-{item.key}"
+                                type="button"
+                                class="np-editor-body block w-full text-left text-sm leading-snug break-words"
+                                onclick={() => {
+                                  editingId = item.id;
+                                  editText = item.text;
+                                }}
+                              >
+                                {item.text || t("common.untitled")}
+                              </button>
+                            {/if}
+                          </div>
+
+                          <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
+                            <DueDatePopover
+                              value={item.due}
+                              onselect={(iso) => setItemDue(item, iso)}
+                              triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                              triggerTitle={t("tasks.setDue")}
+                              triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                              triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
+                              showClear={item.due !== null}
+                            />
+                            {#if editingId !== item.id}
+                              <button
+                                type="button"
+                                class="del-btn"
+                                aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
+                                title={t("tasks.editTask")}
+                                onclick={() => {
+                                  editingId = item.id;
+                                  editText = item.text;
+                                }}
+                              >
+                                <Pencil size={14} />
+                              </button>
+                            {/if}
+                            <button
+                              type="button"
+                              class="del-btn"
+                              aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
+                              title={t("common.delete")}
+                              onclick={() => removeQuickTask(item.id)}
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </li>
+                  {:else}
                   <li class="task-row" class:m-task-row={narrow}>
                     <button
                       type="button"
@@ -1245,6 +1401,7 @@
                       </div>
                     </div>
                   </li>
+                  {/if}
                 {/each}
               </ul>
             </section>
@@ -1291,6 +1448,62 @@
                     : "border-color: var(--border); background: var(--bg-list)"}
                 >
                   {#each sectionData.completed as item (item.key)}
+                    {#if narrow && item.kind === "quick"}
+                      <li
+                        class="task-swipe-li"
+                        use:swipeRow={{
+                          enabled: narrow,
+                          onSwipeRight: () => void toggleItem(item),
+                          onSwipeLeft: () => void removeQuickTask(item.id),
+                        }}
+                      >
+                        <div class="task-swipe-bg left tone-ok" aria-hidden="true">
+                          <span class="task-swipe-icon">
+                            <RotateCcw size={16} />
+                          </span>
+                          <span>{t("tasks.swipeUndo")}</span>
+                        </div>
+                        <div class="task-swipe-bg right tone-danger" aria-hidden="true">
+                          <span>{t("tasks.swipeDelete")}</span>
+                          <span class="task-swipe-icon">
+                            <Trash2 size={16} />
+                          </span>
+                        </div>
+                        <div class="task-row m-task-row task-swipe-fg" data-swipe-fg>
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={item.done}
+                            aria-label={t("tasks.toggleTask")}
+                            aria-describedby="task-text-{item.key}"
+                            class="check-box checked circle"
+                            onclick={() => toggleItem(item)}
+                          >
+                            <Check size={12} strokeWidth={3} />
+                          </button>
+                          <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                            <span
+                              id="task-text-{item.key}"
+                              class="np-editor-body min-w-0 flex-1 text-sm leading-snug break-words line-through"
+                              style="color: var(--fg-dim)"
+                            >
+                              {item.text || t("common.untitled")}
+                            </span>
+                            <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
+                              <button
+                                type="button"
+                                class="del-btn"
+                                aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
+                                title={t("common.delete")}
+                                onclick={() => removeQuickTask(item.id)}
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </li>
+                    {:else}
                     <li class="task-row" class:m-task-row={narrow}>
                       <button
                         type="button"
@@ -1339,6 +1552,7 @@
                         {/if}
                       </div>
                     </li>
+                    {/if}
                   {/each}
                 </ul>
               {/if}
@@ -1752,8 +1966,61 @@
     gap: 0.6rem;
     padding: 0.55rem 0.75rem;
   }
-  .task-row + .task-row {
+  .task-row + .task-row,
+  .task-swipe-li + .task-swipe-li,
+  .task-swipe-li + .task-row,
+  .task-row + .task-swipe-li {
     border-top: 1px solid var(--border);
+  }
+  .task-swipe-li {
+    position: relative;
+    overflow: hidden;
+  }
+  .task-swipe-fg {
+    position: relative;
+    z-index: 1;
+    background: var(--bg-card);
+    touch-action: pan-y;
+  }
+  .task-swipe-bg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 16px;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.1s ease;
+  }
+  .task-swipe-bg.left {
+    justify-content: flex-start;
+  }
+  .task-swipe-bg.right {
+    justify-content: flex-end;
+  }
+  .task-swipe-bg.tone-ok {
+    background: var(--ok);
+    color: #ffffff;
+  }
+  .task-swipe-bg.tone-danger {
+    background: var(--danger-solid);
+    color: var(--danger-fg);
+  }
+  .task-swipe-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .task-swipe-li:global([data-swipe="right"]) .task-swipe-bg.left,
+  .task-swipe-li:global([data-swipe="left"]) .task-swipe-bg.right {
+    opacity: 1;
+  }
+  .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-icon {
+    transform: scale(1.16);
   }
   .check-box {
     position: relative;

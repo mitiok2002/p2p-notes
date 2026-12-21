@@ -33,6 +33,7 @@
     type VoiceRulesConfig,
   } from "../lib/api";
   import { confirmAction } from "../lib/confirm.svelte";
+  import { toast } from "../lib/editor";
   import { formatDueDate, formatSize, formatSpeed, t, todayIso } from "../lib/i18n";
   import {
     prefs,
@@ -42,6 +43,7 @@
     setTheme,
     setVoiceAutoStop,
     setVoiceHotkey,
+    setVoiceHotkeyGlobal,
     setVoiceMode,
     setVoiceSaveAudio,
     type FontPref,
@@ -127,6 +129,7 @@
   let notesOpen = $state(false);
   let bgSync = $state<BgSyncStatus>({ supported: false, enabled: false });
   let bgSyncBusy = $state(false);
+  let hotkeySyncBusy = $state(false);
   let editingRule = $state<{ rule: VoiceRule; isNew: boolean } | null>(null);
   let testerOpen = $state(false);
   let testInput = $state("");
@@ -274,6 +277,25 @@
     return `${formatSize(dl)} / ${formatSize(total)}`;
   }
 
+  async function syncGlobalHotkey(nextEnabled: boolean, nextShortcut: string) {
+    hotkeySyncBusy = true;
+    try {
+      await api.setGlobalVoiceHotkey(nextEnabled, nextShortcut);
+    } catch (e) {
+      setVoiceHotkeyGlobal(false);
+      const detail = typeof e === "string" ? e : e instanceof Error ? e.message : "";
+      toast(detail ? `${t("settings.voiceHotkeyConflict")}: ${detail}` : t("settings.voiceHotkeyConflict"));
+    } finally {
+      hotkeySyncBusy = false;
+    }
+  }
+
+  function handleVoiceHotkeyScope(global: boolean) {
+    if (hotkeySyncBusy || prefs.voiceHotkeyGlobal === global) return;
+    setVoiceHotkeyGlobal(global);
+    void syncGlobalHotkey(global, prefs.voiceHotkey);
+  }
+
   function handleWindowKeydown(e: KeyboardEvent) {
     if (!voiceState.capturingHotkey) return;
     if (["Shift", "Control", "Alt", "Meta"].includes(e.key)) return;
@@ -287,6 +309,9 @@
     if (next) {
       setVoiceHotkey(next);
       voiceState.capturingHotkey = false;
+      if (prefs.voiceHotkeyGlobal) {
+        void syncGlobalHotkey(true, next);
+      }
     }
   }
 
@@ -760,9 +785,43 @@
                 onclick={() => {
                   voiceState.capturingHotkey = false;
                   setVoiceHotkey("Alt+Space");
+                  if (prefs.voiceHotkeyGlobal) {
+                    void syncGlobalHotkey(true, "Alt+Space");
+                  }
                 }}
               >
                 <RotateCcw size={13} />
+              </button>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 border-t px-3.5 py-3" style="border-color: var(--border)">
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-medium leading-snug">{t("settings.voiceHotkeyScope")}</div>
+              <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">{t("settings.voiceHotkeyScopeDesc")}</div>
+            </div>
+            <div class="font-seg shrink-0" role="radiogroup" aria-label={t("settings.voiceHotkeyScope")}>
+              <button
+                type="button"
+                class="font-seg-btn"
+                class:active={!prefs.voiceHotkeyGlobal}
+                disabled={hotkeySyncBusy}
+                role="radio"
+                aria-checked={!prefs.voiceHotkeyGlobal}
+                onclick={() => handleVoiceHotkeyScope(false)}
+              >
+                {t("settings.voiceHotkeyLocal")}
+              </button>
+              <button
+                type="button"
+                class="font-seg-btn"
+                class:active={prefs.voiceHotkeyGlobal}
+                disabled={hotkeySyncBusy}
+                role="radio"
+                aria-checked={prefs.voiceHotkeyGlobal}
+                onclick={() => handleVoiceHotkeyScope(true)}
+              >
+                {t("settings.voiceHotkeyGlobal")}
               </button>
             </div>
           </div>

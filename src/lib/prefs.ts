@@ -8,6 +8,7 @@ export {
   setLang,
   setVoiceMode,
   setVoiceHotkey,
+  setVoiceHotkeyGlobal,
   setVoiceAutoStop,
   setVoiceSaveAudio,
   setMoveCompletedTasks,

@@ -10,6 +10,8 @@
     Mic,
     Paperclip,
     Pin,
+    PinOff,
+    RotateCcw,
     Search,
     Settings,
     SquarePen,
@@ -20,6 +22,7 @@
   import { getFolderColor, getFolderIcon } from "../lib/folderStyle";
   import { formatDate, formatMonthYear, t } from "../lib/i18n";
   import { prefs } from "../lib/prefs";
+  import { swipeRow } from "../lib/swipeRow";
   import { createHoldTapHandlers, formatHotkeyDisplay, voiceState } from "../lib/voice.svelte";
 
   let {
@@ -44,6 +47,11 @@
     onselectFolder,
     onopenDrawer,
     onopenSettings,
+    onemptyTrash,
+    onpin,
+    ondelete,
+    onrestore,
+    onpurge,
     vault,
   }: {
     notes: NoteRow[];
@@ -67,6 +75,11 @@
     onselectFolder?: (folderId: string | null) => void;
     onopenDrawer?: () => void;
     onopenSettings?: () => void;
+    onemptyTrash?: () => void | Promise<void>;
+    onpin?: (id: string, pinned: boolean) => void | Promise<void>;
+    ondelete?: (id: string) => void | Promise<void>;
+    onrestore?: (id: string) => void | Promise<void>;
+    onpurge?: (id: string) => void | Promise<void>;
     /** Vault list: lock, settings and a trash toggle in the header. */
     vault?: { onlock: () => void; onsettings: () => void; ontrash: () => void };
   } = $props();
@@ -569,8 +582,24 @@
         </div>
       {/if}
 
-      {#if trash && !vault}
-        <p class="mb-3 px-1 text-xs" style="color: var(--fg-dim)">{t("list.trashNotice")}</p>
+      {#if trash}
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
+          {#if !vault}
+            <p class="min-w-0 flex-1 text-xs" style="color: var(--fg-dim)">{t("list.trashNotice")}</p>
+          {:else}
+            <span></span>
+          {/if}
+          {#if notes.length > 0 && onemptyTrash}
+            <button
+              type="button"
+              class="empty-trash-pill"
+              onclick={() => void onemptyTrash()}
+            >
+              <Trash2 size={13} />
+              <span>{t("list.emptyTrashBtn")}</span>
+            </button>
+          {/if}
+        </div>
       {/if}
 
       <!-- Grouped rounded cards -->
@@ -619,10 +648,63 @@
                   {@const tUrl = thumbUrl(n)}
                   {@const nf = !vault && view.kind !== "folder" ? noteFolder(n.folder_id) : null}
                   {@const NfIcon = nf ? getFolderIcon(nf.icon) : null}
-                  <li class="m-note-li">
+                  <li
+                    class="m-note-li"
+                    use:swipeRow={{
+                      enabled: narrow && (trash ? Boolean(onrestore || onpurge) : Boolean(onpin || ondelete)),
+                      onSwipeRight: trash
+                        ? onrestore
+                          ? () => void onrestore(n.id)
+                          : undefined
+                        : onpin
+                          ? () => void onpin(n.id, !n.pinned)
+                          : undefined,
+                      onSwipeLeft: trash
+                        ? onpurge
+                          ? () => void onpurge(n.id)
+                          : undefined
+                        : ondelete
+                          ? () => void ondelete(n.id)
+                          : undefined,
+                    }}
+                  >
+                    {#if trash ? onrestore : onpin}
+                      <div
+                        class="swipe-bg swipe-bg-left {trash ? 'tone-ok' : 'tone-accent'}"
+                        aria-hidden="true"
+                      >
+                        <span class="swipe-bg-icon">
+                          {#if trash}
+                            <RotateCcw size={18} />
+                          {:else if n.pinned}
+                            <PinOff size={18} />
+                          {:else}
+                            <Pin size={18} />
+                          {/if}
+                        </span>
+                        <span class="swipe-bg-label">
+                          {trash
+                            ? t("list.swipeRestore")
+                            : n.pinned
+                              ? t("list.swipeUnpin")
+                              : t("list.swipePin")}
+                        </span>
+                      </div>
+                    {/if}
+                    {#if trash ? onpurge : ondelete}
+                      <div class="swipe-bg swipe-bg-right tone-danger" aria-hidden="true">
+                        <span class="swipe-bg-label">
+                          {trash ? t("list.swipePurge") : t("list.swipeTrash")}
+                        </span>
+                        <span class="swipe-bg-icon">
+                          <Trash2 size={18} />
+                        </span>
+                      </div>
+                    {/if}
                     <button
                       type="button"
                       class="m-note-row"
+                      data-swipe-fg
                       aria-current={selected === n.id ? "true" : undefined}
                       onclick={() => onopen(n.id)}
                     >
@@ -846,8 +928,24 @@
       </div>
     {/if}
 
-    {#if trash && !vault}
-      <p class="px-4 pb-2 text-xs" style="color: var(--fg-dim)">{t("list.trashNotice")}</p>
+    {#if trash}
+      <div class="flex flex-wrap items-center justify-between gap-2 px-4 pb-2">
+        {#if !vault}
+          <p class="min-w-0 flex-1 text-xs" style="color: var(--fg-dim)">{t("list.trashNotice")}</p>
+        {:else}
+          <span class="text-xs font-medium" style="color: var(--fg-dim)">{t("list.vaultTrash")}</span>
+        {/if}
+        {#if notes.length > 0 && onemptyTrash}
+          <button
+            type="button"
+            class="empty-trash-btn"
+            onclick={() => void onemptyTrash()}
+          >
+            <Trash2 size={12} />
+            <span>{t("list.emptyTrashBtn")}</span>
+          </button>
+        {/if}
+      </div>
     {/if}
 
     <div
@@ -991,6 +1089,7 @@
   }
   .m-note-li {
     position: relative;
+    overflow: hidden;
   }
   .m-note-li:not(:last-child)::after {
     content: "";
@@ -1001,16 +1100,100 @@
     height: 1px;
     background: var(--border);
     pointer-events: none;
+    z-index: 2;
   }
   .m-note-row {
+    position: relative;
+    z-index: 1;
     display: block;
     width: 100%;
     padding: 13px 16px;
     text-align: left;
+    background: var(--bg-card);
+    touch-action: pan-y;
     transition: background 0.14s ease;
   }
   .m-note-row:active {
     background: var(--bg-hover);
+  }
+  .swipe-bg {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 18px;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.1s ease;
+  }
+  .swipe-bg-left {
+    justify-content: flex-start;
+  }
+  .swipe-bg-right {
+    justify-content: flex-end;
+  }
+  .swipe-bg.tone-accent {
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+  .swipe-bg.tone-ok {
+    background: var(--ok);
+    color: #ffffff;
+  }
+  .swipe-bg.tone-danger {
+    background: var(--danger-solid);
+    color: var(--danger-fg);
+  }
+  .swipe-bg-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .m-note-li:global([data-swipe="right"]) .swipe-bg-left,
+  .m-note-li:global([data-swipe="left"]) .swipe-bg-right {
+    opacity: 1;
+  }
+  .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-icon {
+    transform: scale(1.16);
+  }
+  .empty-trash-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 9999px;
+    background: var(--danger-soft);
+    color: var(--danger-soft-fg);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: transform 0.1s ease, filter 0.12s ease;
+  }
+  .empty-trash-pill:active {
+    transform: scale(0.96);
+  }
+  .empty-trash-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 8px;
+    background: var(--danger-soft);
+    color: var(--danger-soft-fg);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: filter 0.12s ease;
+  }
+  .empty-trash-btn:hover {
+    filter: brightness(0.96);
   }
   .search-box {
     transition: border-color 0.12s, box-shadow 0.12s;

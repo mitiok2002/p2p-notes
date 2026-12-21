@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { FileText, X } from "@lucide/svelte";
   import {
     api,
@@ -16,9 +17,9 @@
     type VoiceResult,
   } from "./lib/api";
   import { notifyBlobReady, toast } from "./lib/editor";
-  import { confirmState, settleConfirm } from "./lib/confirm.svelte";
+  import { confirmAction, confirmState, settleConfirm } from "./lib/confirm.svelte";
   import { t } from "./lib/i18n";
-  import { initPrefs, prefs } from "./lib/prefs";
+  import { initPrefs, prefs, setVoiceHotkeyGlobal } from "./lib/prefs";
   import { initUpdater, updater, dismissUpdateBanner } from "./lib/updater.svelte";
   import {
     cancelRecording,
@@ -90,6 +91,112 @@
   let lastOpenedVaultNoteId: string | null = null;
   let hotkeyHoldActive = false;
   let hotkeyHoldDownAt = 0;
+
+  type VoiceHudStatePayload = {
+    status: "idle" | "recording" | "transcribing" | "done" | "error";
+    elapsedMs?: number;
+    vault?: boolean;
+    mode?: "hold" | "tap";
+    message?: string;
+  };
+  let bgHudActive = $state(false);
+  let bgHudSessionId = 0;
+  let bgHudOutcome: "pending" | "saving" | "done" | "error" = "pending";
+  let bgHudHideTimer: ReturnType<typeof setTimeout> | undefined;
+  let bgHudTickTimer: ReturnType<typeof setInterval> | undefined;
+  let bgHudSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  let bgHoldActive = false;
+  let bgHoldDownAt = 0;
+  let bgHoldReleasedBeforeReady = false;
+  let lastBgFeedback = "";
+  let lastHudState: VoiceHudStatePayload = { status: "idle" };
+  let prevVoiceStatus: typeof voiceState.status = "idle";
+
+  function emitVoiceHudState(payload: VoiceHudStatePayload) {
+    lastHudState = payload;
+    void emit("voice-hud-state", payload).catch(() => {});
+  }
+
+  function clearBgHudTimers() {
+    clearTimeout(bgHudHideTimer);
+    clearInterval(bgHudTickTimer);
+    clearTimeout(bgHudSettleTimer);
+    bgHudHideTimer = undefined;
+    bgHudTickTimer = undefined;
+    bgHudSettleTimer = undefined;
+  }
+
+  function finishBgHudImmediate() {
+    bgHudSessionId++;
+    bgHudActive = false;
+    bgHoldActive = false;
+    bgHoldReleasedBeforeReady = false;
+    bgHudOutcome = "pending";
+    clearBgHudTimers();
+    emitVoiceHudState({ status: "idle" });
+    void api.hideVoiceHud().catch(() => {});
+  }
+
+  function scheduleBgHudHide(delayMs: number, sid: number) {
+    clearTimeout(bgHudHideTimer);
+    bgHudHideTimer = setTimeout(() => {
+      if (sid !== bgHudSessionId) return;
+      bgHudActive = false;
+      bgHoldActive = false;
+      bgHoldReleasedBeforeReady = false;
+      bgHudOutcome = "pending";
+      clearBgHudTimers();
+      emitVoiceHudState({ status: "idle" });
+      void api.hideVoiceHud().catch(() => {});
+    }, delayMs);
+  }
+
+  function finishBgHudError(message: string, delayMs = 1800) {
+    const sid = bgHudSessionId;
+    bgHudOutcome = "error";
+    clearInterval(bgHudTickTimer);
+    bgHudTickTimer = undefined;
+    emitVoiceHudState({ status: "error", message });
+    scheduleBgHudHide(delayMs, sid);
+  }
+
+  $effect(() => {
+    const cur = voiceState.status;
+    if (bgHudActive) {
+      if (cur === "recording" && prevVoiceStatus !== "recording") {
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = setInterval(() => {
+          if (bgHudActive && voiceState.status === "recording") {
+            emitVoiceHudState({
+              status: "recording",
+              elapsedMs: voiceState.elapsedMs,
+              vault: voiceState.vault,
+              mode: prefs.voiceMode,
+            });
+          }
+        }, 200);
+      } else if (cur === "transcribing" && prevVoiceStatus !== "transcribing") {
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = undefined;
+        emitVoiceHudState({
+          status: "transcribing",
+          vault: voiceState.vault,
+          mode: prefs.voiceMode,
+        });
+      } else if (prevVoiceStatus === "transcribing" && cur === "idle") {
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = undefined;
+        const sid = bgHudSessionId;
+        clearTimeout(bgHudSettleTimer);
+        bgHudSettleTimer = setTimeout(() => {
+          if (bgHudActive && sid === bgHudSessionId && bgHudOutcome === "pending") {
+            finishBgHudError(lastBgFeedback || t("voice.noSpeechDetected"), 1800);
+          }
+        }, 60);
+      }
+    }
+    prevVoiceStatus = cur;
+  });
 
   // vault
   let vault = $state<VaultStatus | null>(null);
@@ -396,15 +503,76 @@
       if (s.supported && s.enabled) void api.setBgSync(true, t("app.name"), t("settings.bgSyncNotifText")).catch(() => {});
     }).catch(() => {});
     const onToast = (e: Event) => {
-      toastText = (e as CustomEvent<string>).detail;
+      const msg = (e as CustomEvent<string>).detail;
+      if (bgHudActive) lastBgFeedback = msg;
+      toastText = msg;
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => (toastText = null), 3500);
     };
     window.addEventListener("notes-toast", onToast);
     const onErrorEvent = (e: Event) => {
-      showError((e as CustomEvent<unknown>).detail);
+      const detail = (e as CustomEvent<unknown>).detail;
+      if (bgHudActive) lastBgFeedback = errorText(detail);
+      showError(detail);
     };
     window.addEventListener("notes-error", onErrorEvent);
+
+    if (!narrow && prefs.voiceHotkeyGlobal) {
+      void api.setGlobalVoiceHotkey(true, prefs.voiceHotkey).catch((e) => {
+        setVoiceHotkeyGlobal(false);
+        const detail = errorText(e);
+        toast(detail ? `${t("settings.voiceHotkeyConflict")}: ${detail}` : t("settings.voiceHotkeyConflict"));
+      });
+    }
+
+    let cleanedGlobal = false;
+    const globalUnlisteners: UnlistenFn[] = [];
+    const registerGlobalListeners = async () => {
+      try {
+        const unHotkey = await listen<{ state: "pressed" | "released"; appFocused: boolean }>(
+          "global-voice-hotkey",
+          (e) => {
+            const p = e.payload;
+            if (!p) return;
+            if (p.appFocused) {
+              if (p.state === "pressed") handleFocusedVoiceHotkeyPress();
+              else handleFocusedVoiceHotkeyRelease();
+              return;
+            }
+            if (p.state === "pressed") {
+              handleBackgroundVoiceHotkeyPress();
+            } else {
+              handleBackgroundVoiceHotkeyRelease();
+            }
+          },
+        );
+        if (cleanedGlobal) unHotkey();
+        else globalUnlisteners.push(unHotkey);
+
+        const unAction = await listen<{ action: "stop" | "cancel" }>("voice-hud-action", (e) => {
+          const action = e.payload?.action;
+          if (action === "stop") {
+            if (voiceState.status === "recording") void stopRecording();
+          } else if (action === "cancel") {
+            void cancelRecording();
+            if (bgHudActive) finishBgHudImmediate();
+          }
+        });
+        if (cleanedGlobal) unAction();
+        else globalUnlisteners.push(unAction);
+
+        const unReady = await listen("voice-hud-ready", () => {
+          if (bgHudActive) {
+            emitVoiceHudState(lastHudState);
+          }
+        });
+        if (cleanedGlobal) unReady();
+        else globalUnlisteners.push(unReady);
+      } catch {
+        // plain-browser preview without Tauri event bridge
+      }
+    };
+    void registerGlobalListeners();
     api.info().then(
       (i) => (info = i),
       (e) => {
@@ -454,6 +622,9 @@
       }
     });
     return () => {
+      cleanedGlobal = true;
+      for (const f of globalUnlisteners) f();
+      clearBgHudTimers();
       stopUpdater();
       stopVoice();
       clearTimeout(startupRetryTimer);
@@ -739,10 +910,109 @@
     }
   }
 
-  async function createVoiceNote(result: VoiceResult, targetVault: boolean) {
+  async function emptyTrash() {
+    try {
+      const items = inVault
+        ? await api.vaultList(null, true)
+        : await api.listNotes(null, null, true, true, null);
+      if (items.length === 0) return;
+      const ok = await confirmAction({
+        title: t("list.emptyTrashTitle"),
+        message: t("list.emptyTrashConfirm", { n: items.length }),
+        confirmLabel: t("list.emptyTrashBtn"),
+        danger: true,
+      });
+      if (!ok) return;
+      const purgedIds = new Set(items.map((n) => n.id));
+      await Promise.all(
+        items.map((n) => (inVault ? api.vaultPurge(n.id) : api.purgeNote(n.id))),
+      );
+      if (selected && purgedIds.has(selected)) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+      toast(t("list.trashEmptied"));
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipePinNote(id: string, pinned: boolean) {
+    try {
+      await (inVault ? api.vaultPin(id, pinned) : api.pinNote(id, pinned));
+      await refreshNotes();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipeDeleteNote(id: string) {
+    try {
+      await (inVault ? api.vaultDelete(id) : api.deleteNote(id));
+      if (selected === id) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipeRestoreNote(id: string) {
+    try {
+      await (inVault ? api.vaultRestore(id) : api.restoreNote(id));
+      if (selected === id) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipePurgeNote(id: string) {
+    const ok = await confirmAction({
+      message: t("editor.purgeConfirm"),
+      confirmLabel: t("editor.purge"),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await (inVault ? api.vaultPurge(id) : api.purgeNote(id));
+      if (selected === id) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function createVoiceNote(
+    result: VoiceResult,
+    targetVault: boolean,
+    opts?: { silentBackground?: boolean },
+  ): Promise<string | null> {
+    const silent = Boolean(opts?.silentBackground);
     try {
       editorReturnView = null;
-      if (targetVault && !vault?.unlocked) return;
+      if (targetVault && !vault?.unlocked) return null;
 
       const appendTarget = await findAppendTarget(result, targetVault);
       if (appendTarget) {
@@ -763,26 +1033,33 @@
               detail: { noteId: appendTarget.id, result, mode: "append" },
             }),
           );
-          pane = "editor";
+          if (!silent) pane = "editor";
         } else {
           pendingVoiceResult = { id: appendTarget.id, result, mode: "append" };
           if (targetVault) {
             vaultTrash = false;
             vaultSettings = false;
-          } else if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") {
+          } else if (
+            view.kind === "trash" ||
+            view.kind === "devices" ||
+            view.kind === "tasks" ||
+            view.kind === "vault"
+          ) {
             view = { kind: "all" };
+            vaultTrash = false;
+            vaultSettings = false;
           }
           select(appendTarget.id);
         }
         await refreshNotes();
         refreshTasksCount();
-        const title = appendTarget.title || t("common.untitled");
-        if ((result.structured?.items?.length ?? 0) > 0) {
-          toast(t("voice.ruleAppendedItems", { n: result.structured!.items.length, title }));
-        } else {
-          toast(t("voice.ruleAppendedNote", { title }));
-        }
-        return;
+        const noteTitle = appendTarget.title || t("common.untitled");
+        const summary =
+          (result.structured?.items?.length ?? 0) > 0
+            ? t("voice.ruleAppendedItems", { n: result.structured!.items.length, title: noteTitle })
+            : t("voice.ruleAppendedNote", { title: noteTitle });
+        if (!silent) toast(summary);
+        return summary;
       }
 
       let id: string;
@@ -800,8 +1077,15 @@
           );
           if (matched) folder = matched.id;
         }
-        if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") {
+        if (
+          view.kind === "trash" ||
+          view.kind === "devices" ||
+          view.kind === "tasks" ||
+          view.kind === "vault"
+        ) {
           view = { kind: "all" };
+          vaultTrash = false;
+          vaultSettings = false;
         } else if (view.kind === "folder" && folder && folder !== view.id) {
           view = { kind: "folder", id: folder };
         }
@@ -819,18 +1103,24 @@
       await refreshNotes();
       refreshTasksCount();
       select(id);
-      if (result.structured?.rule_name) {
-        toast(
-          result.structured.items.length > 0
-            ? t("voice.ruleAppliedItems", {
-                name: result.structured.rule_name,
-                n: result.structured.items.length,
-              })
-            : t("voice.ruleApplied", { name: result.structured.rule_name }),
-        );
+      const summary = result.structured?.rule_name
+        ? result.structured.items.length > 0
+          ? t("voice.ruleAppliedItems", {
+              name: result.structured.rule_name,
+              n: result.structured.items.length,
+            })
+          : t("voice.ruleApplied", { name: result.structured.rule_name })
+        : result.structured?.title?.trim()
+          ? t("voice.hudSavedTitle", { title: result.structured.title.trim() })
+          : t("voice.hudSaved");
+      if (!silent && result.structured?.rule_name) {
+        toast(summary);
       }
+      return summary;
     } catch (e) {
+      if (silent) lastBgFeedback = errorText(e);
       showError(e);
+      return null;
     }
   }
 
@@ -880,11 +1170,169 @@
     pane = "editor";
   }
 
+  function handleFocusedVoiceHotkeyPress() {
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      voiceState.capturingHotkey ||
+      (activeEl instanceof HTMLInputElement && activeEl.type === "password") ||
+      settingsOpen ||
+      confirmState.current ||
+      gateShown ||
+      voiceState.modelDialogOpen ||
+      document.querySelector("dialog[open]")
+    ) {
+      return;
+    }
+
+    if (voiceState.status === "recording") {
+      if (prefs.voiceMode === "tap") {
+        void stopRecording();
+      }
+      return;
+    }
+    if (voiceState.status !== "idle") return;
+
+    const isEditableEditor =
+      selected !== null &&
+      selectedRow?.deleted_at == null &&
+      !vaultTrash &&
+      !vaultSettings &&
+      (!narrow || pane === "editor") &&
+      view.kind !== "devices" &&
+      view.kind !== "tasks";
+
+    if (isEditableEditor) {
+      const targetNoteId = selected!;
+      const targetVault = inVault;
+      const onDone = (res: VoiceResult) => {
+        window.dispatchEvent(new CustomEvent("notes-voice-insert", { detail: { noteId: targetNoteId, result: res } }));
+      };
+      if (prefs.voiceMode === "hold") {
+        hotkeyHoldActive = true;
+        hotkeyHoldDownAt = Date.now();
+      }
+      void startRecording("editor", targetVault, onDone, { from: "hotkey" }).then((started) => {
+        if (!started) hotkeyHoldActive = false;
+      });
+    } else if (view.kind !== "trash" && !(inVault && vaultTrash)) {
+      const targetVault = inVault;
+      const onDone = async (res: VoiceResult) => {
+        await createVoiceNote(res, targetVault);
+      };
+      if (prefs.voiceMode === "hold") {
+        hotkeyHoldActive = true;
+        hotkeyHoldDownAt = Date.now();
+      }
+      void startRecording("list", targetVault, onDone, { from: "hotkey" }).then((started) => {
+        if (!started) hotkeyHoldActive = false;
+      });
+    }
+  }
+
+  function handleFocusedVoiceHotkeyRelease() {
+    if (!hotkeyHoldActive || prefs.voiceMode !== "hold") return;
+    hotkeyHoldActive = false;
+    const heldMs = Date.now() - hotkeyHoldDownAt;
+    if (voiceState.status !== "recording") {
+      if (heldMs < 250) void cancelRecording();
+      return;
+    }
+    if (heldMs < 250) {
+      void cancelRecording();
+      toast(t("voice.holdTooShort"));
+    } else {
+      void stopRecording();
+    }
+  }
+
+  function handleBackgroundVoiceHotkeyPress() {
+    if (voiceState.status === "recording") {
+      if (prefs.voiceMode === "tap") {
+        void stopRecording();
+      }
+      return;
+    }
+    if (voiceState.status !== "idle") return;
+
+    const sid = ++bgHudSessionId;
+    clearBgHudTimers();
+    bgHudActive = true;
+    bgHudOutcome = "pending";
+    lastBgFeedback = "";
+    bgHoldActive = prefs.voiceMode === "hold";
+    bgHoldDownAt = Date.now();
+    bgHoldReleasedBeforeReady = false;
+
+    void api.showVoiceHud().catch(() => {});
+    emitVoiceHudState({
+      status: "recording",
+      elapsedMs: 0,
+      vault: false,
+      mode: prefs.voiceMode,
+    });
+
+    const onDone = async (res: VoiceResult) => {
+      if (sid === bgHudSessionId) bgHudOutcome = "saving";
+      const summary = await createVoiceNote(res, false, { silentBackground: true });
+      if (sid !== bgHudSessionId) return;
+      if (summary !== null) {
+        bgHudOutcome = "done";
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = undefined;
+        emitVoiceHudState({ status: "done", message: summary || t("voice.hudSaved") });
+        scheduleBgHudHide(1800, sid);
+      } else {
+        finishBgHudError(lastBgFeedback || t("voice.noSpeechDetected"), 1800);
+      }
+    };
+
+    void startRecording("list", false, onDone, { from: "hotkey" }).then((started) => {
+      if (sid !== bgHudSessionId) return;
+      if (!started) {
+        bgHoldActive = false;
+        if (bgHoldReleasedBeforeReady) {
+          finishBgHudImmediate();
+        } else {
+          finishBgHudError(lastBgFeedback || t("voice.noModelError"), 1800);
+        }
+        return;
+      }
+      if (bgHoldReleasedBeforeReady) {
+        bgHoldReleasedBeforeReady = false;
+        bgHoldActive = false;
+        if (Date.now() - bgHoldDownAt < 250) {
+          void cancelRecording();
+          finishBgHudError(t("voice.holdTooShort"), 1200);
+        } else {
+          void stopRecording();
+        }
+      }
+    });
+  }
+
+  function handleBackgroundVoiceHotkeyRelease() {
+    if (!bgHoldActive || prefs.voiceMode !== "hold") return;
+    bgHoldActive = false;
+    const heldMs = Date.now() - bgHoldDownAt;
+    if (voiceState.status !== "recording") {
+      bgHoldReleasedBeforeReady = true;
+      if (heldMs < 250) void cancelRecording();
+      return;
+    }
+    if (heldMs < 250) {
+      void cancelRecording();
+      finishBgHudError(t("voice.holdTooShort"), 1200);
+    } else {
+      void stopRecording();
+    }
+  }
+
   function handleGlobalKeydown(e: KeyboardEvent) {
     onActivity();
     if (e.key === "Escape" && voiceState.status === "recording") {
       e.preventDefault();
       void cancelRecording();
+      if (bgHudActive) finishBgHudImmediate();
       return;
     }
     if (e.key === "Escape" && (narrow || medium) && drawerOpen && !document.querySelector("dialog[open]")) {
@@ -899,6 +1347,7 @@
       Boolean(activeEl?.closest("dialog[open]"));
 
     if (
+      !prefs.voiceHotkeyGlobal &&
       !voiceState.capturingHotkey &&
       !inPasswordOrDialog &&
       !settingsOpen &&
@@ -910,48 +1359,7 @@
     ) {
       e.preventDefault();
       if (e.repeat) return;
-
-      if (voiceState.status === "recording") {
-        if (prefs.voiceMode === "tap") {
-          void stopRecording();
-        }
-        return;
-      }
-      if (voiceState.status !== "idle") return;
-
-      const isEditableEditor =
-        selected !== null &&
-        selectedRow?.deleted_at == null &&
-        !vaultTrash &&
-        !vaultSettings &&
-        (!narrow || pane === "editor") &&
-        view.kind !== "devices" &&
-        view.kind !== "tasks";
-
-      if (isEditableEditor) {
-        const targetNoteId = selected!;
-        const targetVault = inVault;
-        const onDone = (res: VoiceResult) => {
-          window.dispatchEvent(new CustomEvent("notes-voice-insert", { detail: { noteId: targetNoteId, result: res } }));
-        };
-        if (prefs.voiceMode === "hold") {
-          hotkeyHoldActive = true;
-          hotkeyHoldDownAt = Date.now();
-        }
-        void startRecording("editor", targetVault, onDone, { from: "hotkey" }).then((started) => {
-          if (!started) hotkeyHoldActive = false;
-        });
-      } else if (view.kind !== "trash" && !(inVault && vaultTrash)) {
-        const targetVault = inVault;
-        const onDone = (res: VoiceResult) => createVoiceNote(res, targetVault);
-        if (prefs.voiceMode === "hold") {
-          hotkeyHoldActive = true;
-          hotkeyHoldDownAt = Date.now();
-        }
-        void startRecording("list", targetVault, onDone, { from: "hotkey" }).then((started) => {
-          if (!started) hotkeyHoldActive = false;
-        });
-      }
+      handleFocusedVoiceHotkeyPress();
       return;
     }
 
@@ -970,20 +1378,10 @@
   }
 
   function handleGlobalKeyup(e: KeyboardEvent) {
+    if (prefs.voiceHotkeyGlobal) return;
     if (!hotkeyHoldActive || prefs.voiceMode !== "hold") return;
     if (!isHotkeyReleased(e, prefs.voiceHotkey)) return;
-    hotkeyHoldActive = false;
-    const heldMs = Date.now() - hotkeyHoldDownAt;
-    if (voiceState.status !== "recording") {
-      if (heldMs < 250) void cancelRecording();
-      return;
-    }
-    if (heldMs < 250) {
-      void cancelRecording();
-      toast(t("voice.holdTooShort"));
-    } else {
-      void stopRecording();
-    }
+    handleFocusedVoiceHotkeyRelease();
   }
 
   const selectedRow = $derived(notes.find((n) => n.id === selected) ?? null);
@@ -1112,13 +1510,20 @@
             select(id);
           }}
           onnew={newNote}
-          onvoice={(res) => createVoiceNote(res, inVault)}
+          onvoice={async (res) => {
+            await createVoiceNote(res, inVault);
+          }}
           onback={() => (drawerOpen = true)}
           onopenDrawer={() => (drawerOpen = true)}
           onopenSettings={() => (settingsOpen = true)}
           onselectTag={selectTag}
           onselectFolder={(folderId) => selectView(folderId ? { kind: "folder", id: folderId } : { kind: "all" })}
           onclearTag={() => (activeTag = null)}
+          onemptyTrash={emptyTrash}
+          onpin={swipePinNote}
+          ondelete={swipeDeleteNote}
+          onrestore={swipeRestoreNote}
+          onpurge={swipePurgeNote}
         />
       {/if}
 
@@ -1236,9 +1641,9 @@
         if (view.kind === "tasks") tasksAddTrigger++;
         else newNote();
       }}
-      onvoice={(res) => {
+      onvoice={async (res) => {
         if (view.kind === "tasks") return createVoiceTask(res);
-        return createVoiceNote(res, inVault);
+        await createVoiceNote(res, inVault);
       }}
     />
   {/if}

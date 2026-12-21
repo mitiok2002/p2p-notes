@@ -1,5 +1,6 @@
 //! Tauri shell: thin commands over `notes-core`. All logic lives in the core crate.
 
+mod hud;
 mod platform;
 mod updater;
 mod voice;
@@ -781,7 +782,9 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     let builder = builder.plugin(tauri_plugin_dialog::init());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = builder
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .setup(|app| {
             // NOTES_DATA_DIR lets a second copy run on the same machine (sync testing).
@@ -970,6 +973,9 @@ pub fn run() {
             voice::voice_reset_rules,
             voice::voice_test_rules,
             voice::set_note_source,
+            voice::set_global_voice_hotkey,
+            hud::show_voice_hud,
+            hud::hide_voice_hud,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -361,6 +361,10 @@ export const api = {
     invoke<VoiceRuleResult>("voice_test_rules", { text, todayIso: todayIso ?? null }),
   setNoteSource: (id: string, source: string, vault = false) =>
     invoke("set_note_source", { id, source, vault }),
+  setGlobalVoiceHotkey: (enabled: boolean, shortcut: string) =>
+    invoke("set_global_voice_hotkey", { enabled, shortcut }),
+  showVoiceHud: () => invoke("show_voice_hud"),
+  hideVoiceHud: () => invoke("hide_voice_hud"),
 };
 
 /** Note operations, for regular notes or for the vault. */

@@ -151,7 +151,24 @@
   let tickQueued = false;
   let lastRemote = 0;
   let hideCompleted = $state(false);
+  let editorScrollEl: HTMLDivElement | undefined = $state();
+  let editorScrolled = $state(false);
   let canvasTapStart: { x: number; y: number } | null = null;
+
+  $effect(() => {
+    void id;
+    editorScrolled = false;
+  });
+
+  const stickyTitle = $derived.by(() => {
+    void docTick;
+    const doc = session?.editor.state.doc;
+    if (doc && doc.childCount > 0) {
+      const firstText = doc.child(0).textContent.trim();
+      if (firstText) return firstText;
+    }
+    return row?.title?.trim() || "";
+  });
 
   // Link popover state
   let linkPopover = $state<LinkEditInfo | null>(null);
@@ -868,7 +885,8 @@
 
   {#if narrow}
     <div
-      class="flex shrink-0 items-center justify-between gap-2 px-4 pt-2 pb-2"
+      class="flex shrink-0 items-center justify-between gap-2 px-3 pt-2 pb-2"
+      class:np-sticky-blur={editorScrolled}
       style="background: var(--np-blur-grad-editor);"
     >
       <button
@@ -881,57 +899,70 @@
         <ChevronLeft size={20} />
       </button>
 
+      <button
+        type="button"
+        class="editor-sticky-title"
+        class:visible={editorScrolled && Boolean(stickyTitle)}
+        tabindex={editorScrolled && stickyTitle ? 0 : -1}
+        aria-hidden={!(editorScrolled && stickyTitle)}
+        onclick={() => editorScrollEl?.scrollTo({ top: 0, behavior: "smooth" })}
+      >
+        {stickyTitle}
+      </button>
+
       <!-- svelte-ignore a11y_no_static_element_interactions -->
       <div
-        class="flex items-center gap-2"
+        class="flex shrink-0 items-center gap-1.5"
         onmousedown={(e) => {
           if ((e.target as HTMLElement).closest("button")) e.preventDefault();
         }}
       >
         {#if !inTrash && editorKeyboardOpen}
+          <div class="editor-ur-capsule" role="group" aria-label={t("editor.toolbar")}>
+            <button
+              type="button"
+              class="editor-ur-btn"
+              disabled={!canUndoNow}
+              aria-label={t("editor.undo")}
+              title={t("editor.undo")}
+              onclick={() => session && editorUndo(session.editor)}
+            >
+              <Undo2 size={16} />
+            </button>
+            <button
+              type="button"
+              class="editor-ur-btn"
+              disabled={!canRedoNow}
+              aria-label={t("editor.redo")}
+              title={t("editor.redo")}
+              onclick={() => session && editorRedo(session.editor)}
+            >
+              <Redo2 size={16} />
+            </button>
+          </div>
+        {/if}
+
+        {#if inTrash || row}
           <button
+            bind:this={noteMenuBtn}
             type="button"
-            class="np-circle-btn disabled:opacity-35"
-            disabled={!canUndoNow}
-            aria-label={t("editor.undo")}
-            title={t("editor.undo")}
-            onclick={() => session && editorUndo(session.editor)}
+            class="np-circle-btn"
+            aria-label={t("nav.moreActions")}
+            title={t("nav.moreActions")}
+            aria-haspopup="menu"
+            aria-expanded={noteMenuOpen}
+            aria-controls="note-more-menu"
+            onpointerdown={() => {
+              wasNoteMenuOpenOnPointerDown = noteMenuOpen;
+            }}
+            onclick={toggleNoteMenu}
           >
-            <Undo2 size={17} />
+            <MoreVertical size={18} />
           </button>
-          <button
-            type="button"
-            class="np-circle-btn disabled:opacity-35"
-            disabled={!canRedoNow}
-            aria-label={t("editor.redo")}
-            title={t("editor.redo")}
-            onclick={() => session && editorRedo(session.editor)}
-          >
-            <Redo2 size={17} />
-          </button>
+        {:else}
+          <span class="w-10 shrink-0" aria-hidden="true"></span>
         {/if}
       </div>
-
-      {#if inTrash || row}
-        <button
-          bind:this={noteMenuBtn}
-          type="button"
-          class="np-circle-btn"
-          aria-label={t("nav.moreActions")}
-          title={t("nav.moreActions")}
-          aria-haspopup="menu"
-          aria-expanded={noteMenuOpen}
-          aria-controls="note-more-menu"
-          onpointerdown={() => {
-            wasNoteMenuOpenOnPointerDown = noteMenuOpen;
-          }}
-          onclick={toggleNoteMenu}
-        >
-          <MoreVertical size={18} />
-        </button>
-      {:else}
-        <span class="w-10 shrink-0" aria-hidden="true"></span>
-      {/if}
 
       {#if inTrash || row}
         <div
@@ -1137,10 +1168,14 @@
 
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
+    bind:this={editorScrollEl}
     class="min-h-0 flex-1 overflow-y-auto"
     style={narrow && !inTrash && editorKeyboardOpen
       ? "margin-bottom: calc(max(var(--safe-bottom), var(--ime-bottom, 0px)) + 76px);"
       : undefined}
+    onscroll={(e) => {
+      editorScrolled = e.currentTarget.scrollTop > 36;
+    }}
     onpointerdown={handleCanvasPointerDown}
     onclick={handleCanvasClick}
   >
@@ -2201,5 +2236,59 @@
     transform: translateX(-50%);
     z-index: 25;
     pointer-events: auto;
+  }
+  .editor-sticky-title {
+    flex: 1;
+    min-width: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    text-align: center;
+    padding: 2px 4px;
+    color: var(--fg);
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: break-word;
+    opacity: 0;
+    transform: translateY(6px);
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .editor-sticky-title.visible {
+    opacity: 1;
+    transform: translateY(0);
+    pointer-events: auto;
+  }
+  .editor-ur-capsule {
+    height: 40px;
+    padding: 0 3px;
+    border-radius: 9999px;
+    background: var(--bg-card);
+    box-shadow: var(--np-btn-shadow);
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    flex-shrink: 0;
+  }
+  .editor-ur-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg);
+    transition: background 0.12s ease, opacity 0.15s ease;
+    touch-action: manipulation;
+  }
+  .editor-ur-btn:active:not(:disabled) {
+    background: var(--accent-soft);
+  }
+  .editor-ur-btn:disabled {
+    opacity: 0.35;
   }
 </style>

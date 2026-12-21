@@ -946,3 +946,110 @@ pub fn set_note_source(
         s.core.set_note_source(&id, &source).map_err(err)
     }
 }
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn normalize_shortcut(raw: &str) -> String {
+    raw.split('+')
+        .map(|part| {
+            if part == " " {
+                return "Space".to_string();
+            }
+            let token = part.trim();
+            match token.to_ascii_lowercase().as_str() {
+                "meta" | "cmd" | "command" | "super" => "Super".to_string(),
+                "ctrl" | "control" => "Control".to_string(),
+                "alt" | "option" => "Alt".to_string(),
+                "shift" => "Shift".to_string(),
+                "space" => "Space".to_string(),
+                _ => {
+                    if token.len() == 1 && token.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        token.to_ascii_uppercase()
+                    } else if (2..=3).contains(&token.len())
+                        && matches!(token.as_bytes()[0], b'f' | b'F')
+                        && token[1..].bytes().all(|b| b.is_ascii_digit())
+                    {
+                        token.to_ascii_uppercase()
+                    } else {
+                        token.to_string()
+                    }
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+#[tauri::command]
+pub async fn set_global_voice_hotkey(
+    app: tauri::AppHandle,
+    enabled: bool,
+    shortcut: String,
+) -> R<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        blocking(move || {
+            use std::str::FromStr;
+            use tauri::Manager;
+            use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+            if let Err(e) = app.global_shortcut().unregister_all() {
+                tracing::warn!("failed to unregister existing global shortcuts: {e}");
+            }
+
+            if !enabled {
+                return Ok(());
+            }
+
+            let normalized = normalize_shortcut(&shortcut);
+            if normalized.is_empty() {
+                return Err("Global shortcut cannot be empty".to_string());
+            }
+            let parsed = Shortcut::from_str(&normalized)
+                .map_err(|e| format!("Invalid global shortcut '{shortcut}': {e}"))?;
+
+            app.global_shortcut()
+                .on_shortcut(parsed, move |app, _sc, event| {
+                    let state = match event.state() {
+                        ShortcutState::Pressed => "pressed",
+                        ShortcutState::Released => "released",
+                    };
+                    let app_focused = app
+                        .get_webview_window("main")
+                        .map(|w| w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false))
+                        .unwrap_or(false);
+                    let _ = app.emit_to(
+                        "main",
+                        "global-voice-hotkey",
+                        serde_json::json!({
+                            "state": state,
+                            "appFocused": app_focused,
+                        }),
+                    );
+                })
+                .map_err(|e| format!("Failed to register global shortcut '{shortcut}': {e}"))?;
+
+            Ok(())
+        })
+        .await
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, enabled, shortcut);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod tests {
+    use super::normalize_shortcut;
+
+    #[test]
+    fn normalize_shortcut_maps_modifiers_and_keys() {
+        assert_eq!(normalize_shortcut("Meta+Shift+Space"), "Super+Shift+Space");
+        assert_eq!(normalize_shortcut("Cmd+Option+v"), "Super+Alt+V");
+        assert_eq!(normalize_shortcut("Ctrl+Alt+space"), "Control+Alt+Space");
+        assert_eq!(normalize_shortcut("Control+Shift+f5"), "Control+Shift+F5");
+        assert_eq!(normalize_shortcut("Alt+ "), "Alt+Space");
+        assert_eq!(normalize_shortcut("Cmd+1"), "Super+1");
+    }
+}

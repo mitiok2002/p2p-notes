@@ -1488,6 +1488,14 @@ export function openNote(
 
   const scheduleFlush = () => {
     pendingDirty = true;
+    if (document.hidden) {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      queueMicrotask(flushNow);
+      return;
+    }
     if (flushTimer !== null) clearTimeout(flushTimer);
     flushTimer = setTimeout(flushNow, FLUSH_DEBOUNCE_MS);
     if (maxWaitTimer === null) {
@@ -1531,6 +1539,24 @@ export function openNote(
     editorProps: {
       attributes: { class: "note-editor np-editor-body", spellcheck: "true" },
       handleDOMEvents: {
+        beforeinput(view, event) {
+          if (event.inputType !== "deleteContentBackward" || !view.editable) return false;
+          const { selection } = view.state;
+          if (!selection.empty) return false;
+          const { $from } = selection;
+          if (
+            $from.parent.type.name === "paragraph" &&
+            $from.parent.content.size === 0 &&
+            $from.parentOffset === 0 &&
+            $from.depth >= 2 &&
+            $from.node($from.depth - 1).type.name === "taskItem"
+          ) {
+            event.preventDefault();
+            editor.commands.liftListItem("taskItem");
+            return true;
+          }
+          return false;
+        },
         pointerdown(view, event) {
           touchTap = null;
           if (

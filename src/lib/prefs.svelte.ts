@@ -9,6 +9,7 @@ export type PrefsState = {
   lang: LangPref;
   voiceMode: VoiceModePref;
   voiceHotkey: string;
+  voiceHotkeyGlobal: boolean;
   voiceAutoStop: boolean;
   voiceSaveAudio: boolean;
   moveCompletedTasks: boolean;
@@ -23,6 +24,7 @@ function loadStored(): PrefsState {
     lang: "system",
     voiceMode: "hold",
     voiceHotkey: "Alt+Space",
+    voiceHotkeyGlobal: false,
     voiceAutoStop: true,
     voiceSaveAudio: false,
     moveCompletedTasks: true,
@@ -37,6 +39,7 @@ function loadStored(): PrefsState {
       lang: parsed.lang === "ru" || parsed.lang === "en" || parsed.lang === "system" ? parsed.lang : "system",
       voiceMode: parsed.voiceMode === "hold" || parsed.voiceMode === "tap" ? parsed.voiceMode : "hold",
       voiceHotkey: typeof parsed.voiceHotkey === "string" && parsed.voiceHotkey.trim() ? parsed.voiceHotkey : "Alt+Space",
+      voiceHotkeyGlobal: typeof parsed.voiceHotkeyGlobal === "boolean" ? parsed.voiceHotkeyGlobal : false,
       voiceAutoStop: typeof parsed.voiceAutoStop === "boolean" ? parsed.voiceAutoStop : true,
       voiceSaveAudio: typeof parsed.voiceSaveAudio === "boolean" ? parsed.voiceSaveAudio : false,
       moveCompletedTasks: typeof parsed.moveCompletedTasks === "boolean" ? parsed.moveCompletedTasks : true,
@@ -56,6 +59,7 @@ function saveStored(p: PrefsState) {
         lang: p.lang,
         voiceMode: p.voiceMode,
         voiceHotkey: p.voiceHotkey,
+        voiceHotkeyGlobal: p.voiceHotkeyGlobal,
         voiceAutoStop: p.voiceAutoStop,
         voiceSaveAudio: p.voiceSaveAudio,
         moveCompletedTasks: p.moveCompletedTasks,
@@ -118,6 +122,11 @@ export function setVoiceMode(mode: VoiceModePref) {
 
 export function setVoiceHotkey(hotkey: string) {
   prefs.voiceHotkey = hotkey.trim() || "Alt+Space";
+  saveStored(prefs);
+}
+
+export function setVoiceHotkeyGlobal(on: boolean) {
+  prefs.voiceHotkeyGlobal = on;
   saveStored(prefs);
 }
 
