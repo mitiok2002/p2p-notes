@@ -242,6 +242,13 @@ const ru = {
   "settings.devicesOnline": "в сети",
   "settings.devicesCount": "{n} устройств",
   "settings.devicesLocal": "Только на этом устройстве",
+  "settings.bgSyncTitle": "Фоновая синхронизация",
+  "settings.bgSyncDesc": "Держать связь с устройствами в фоне и при подключении к Wi-Fi",
+  "settings.bgSyncNotifHint": "Уведомление можно отключить в настройках Android — синхронизация продолжит работать",
+  "settings.bgSyncNotifText": "Синхронизация заметок в фоне",
+  "settings.editorSection": "Редактор",
+  "settings.moveCompletedTasks": "Переносить выполненные вниз",
+  "settings.moveCompletedTasksDesc": "Отмеченные пункты перемещаются в конец своего списка",
 
   // Updates
   "update.section": "Обновления",
@@ -821,6 +828,13 @@ const en: Record<I18nKey, string> = {
   "settings.devicesOnline": "online",
   "settings.devicesCount": "{n} devices",
   "settings.devicesLocal": "Local only",
+  "settings.bgSyncTitle": "Background sync",
+  "settings.bgSyncDesc": "Keep syncing with devices in the background and when joining Wi-Fi",
+  "settings.bgSyncNotifHint": "You can hide the notification in Android settings — sync will keep working",
+  "settings.bgSyncNotifText": "Syncing notes in background",
+  "settings.editorSection": "Editor",
+  "settings.moveCompletedTasks": "Move completed items to bottom",
+  "settings.moveCompletedTasksDesc": "Checked items automatically move to the end of their list",
 
   // Updates
   "update.section": "Updates",

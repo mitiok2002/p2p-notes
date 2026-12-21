@@ -16,6 +16,7 @@ import { LoroSyncPlugin, LoroUndoPlugin, canRedo, canUndo, redo, undo } from "lo
 import { api, type AttachmentInfo, type ParsedTaskItem, type VoiceResult } from "./api";
 import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
+import { prefs } from "./prefs";
 
 export const MAX_ATTACHMENT = 500 * 1024 * 1024;
 const FLUSH_DEBOUNCE_MS = 250;
@@ -769,6 +770,56 @@ function openDuePopover(
   activeDuePopover = { anchorBtn: dueBtn, close };
 }
 
+function moveTaskItemInList(editor: Editor, itemPos: number, expectedChecked: boolean) {
+  if (editor.isDestroyed || !editor.isEditable) return;
+  const doc = editor.state.doc;
+  if (itemPos < 0 || itemPos >= doc.content.size) return;
+  const itemNode = doc.nodeAt(itemPos);
+  if (!itemNode || itemNode.type.name !== "taskItem") return;
+  if (Boolean(itemNode.attrs.checked) !== expectedChecked) return;
+
+  const $pos = doc.resolve(itemPos);
+  if ($pos.parent.type.name !== "taskList") return;
+  const listNode = $pos.parent;
+  const childCount = listNode.childCount;
+  if (childCount <= 1) return;
+
+  const itemIndex = $pos.index();
+  const itemFrom = itemPos;
+  const itemTo = itemPos + itemNode.nodeSize;
+
+  if (expectedChecked) {
+    if (itemIndex === childCount - 1) return;
+    const listEnd = $pos.end();
+    const tr = editor.state.tr;
+    tr.delete(itemFrom, itemTo);
+    const insertPos = tr.mapping.map(listEnd);
+    tr.insert(insertPos, itemNode);
+    editor.view.dispatch(tr);
+    return;
+  }
+
+  let firstCheckedIdx = -1;
+  let firstCheckedPos = -1;
+  let curPos = $pos.start();
+  for (let i = 0; i < childCount; i++) {
+    const child = listNode.child(i);
+    if (i !== itemIndex && Boolean(child.attrs.checked)) {
+      firstCheckedIdx = i;
+      firstCheckedPos = curPos;
+      break;
+    }
+    curPos += child.nodeSize;
+  }
+  if (firstCheckedIdx === -1 || itemIndex < firstCheckedIdx) return;
+
+  const tr = editor.state.tr;
+  tr.delete(itemFrom, itemTo);
+  const insertPos = tr.mapping.map(firstCheckedPos, -1);
+  tr.insert(insertPos, itemNode);
+  editor.view.dispatch(tr);
+}
+
 const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>({
   addOptions() {
     const parent = this.parent?.();
@@ -795,6 +846,7 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
     const isVault = this.options.isVault;
     return ({ node, HTMLAttributes, getPos, editor }) => {
       let currentNode = node;
+      let moveTimer: ReturnType<typeof setTimeout> | null = null;
       const listItem = document.createElement("li");
       const checkboxWrapper = document.createElement("label");
       const checkbox = document.createElement("input");
@@ -831,6 +883,18 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
               return true;
             })
             .run();
+          if (moveTimer !== null) {
+            clearTimeout(moveTimer);
+            moveTimer = null;
+          }
+          if (prefs.moveCompletedTasks) {
+            moveTimer = setTimeout(() => {
+              moveTimer = null;
+              if (editor.isDestroyed || !editor.isEditable || typeof getPos !== "function") return;
+              const pos = getPos();
+              if (typeof pos === "number") moveTaskItemInList(editor, pos, checked);
+            }, 320);
+          }
         }
       });
 
@@ -939,6 +1003,10 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
           return true;
         },
         destroy() {
+          if (moveTimer !== null) {
+            clearTimeout(moveTimer);
+            moveTimer = null;
+          }
           if (dueBtn && activeDuePopover?.anchorBtn === dueBtn) activeDuePopover.close(false);
           window.removeEventListener("notes-prefs-changed", onPrefs);
         },

@@ -13,6 +13,12 @@ pub struct BioStatus {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BgSyncStatus {
+    pub supported: bool,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Picked {
     pub path: String,
@@ -185,6 +191,16 @@ mod android {
         pub fn voice_cancel_recording(&self) -> Result<(), String> {
             self.call::<Value>("voiceCancelRecording", json!({}))
                 .map(|_| ())
+        }
+        pub fn bg_sync_status(&self) -> Result<BgSyncStatus, String> {
+            self.call("bgSyncStatus", json!({}))
+        }
+        pub fn set_bg_sync(&self, enabled: bool, title: &str, text: &str) -> Result<(), String> {
+            self.call::<Value>(
+                "setBgSync",
+                json!({ "enabled": enabled, "title": title, "text": text }),
+            )
+            .map(|_| ())
         }
     }
 

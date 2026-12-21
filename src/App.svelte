@@ -390,7 +390,11 @@
       if (document.visibilityState === "visible") pokeNetwork();
     };
     window.addEventListener("online", pokeNetwork);
+    window.addEventListener("notes-native-network-change", pokeNetwork);
     document.addEventListener("visibilitychange", onNetVisibility);
+    api.bgSyncStatus().then((s) => {
+      if (s.supported && s.enabled) void api.setBgSync(true, t("app.name"), t("settings.bgSyncNotifText")).catch(() => {});
+    }).catch(() => {});
     const onToast = (e: Event) => {
       toastText = (e as CustomEvent<string>).detail;
       clearTimeout(toastTimer);
@@ -459,6 +463,7 @@
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("online", pokeNetwork);
+      window.removeEventListener("notes-native-network-change", pokeNetwork);
       document.removeEventListener("visibilitychange", onNetVisibility);
       window.removeEventListener("notes-toast", onToast);
       window.removeEventListener("notes-error", onErrorEvent);

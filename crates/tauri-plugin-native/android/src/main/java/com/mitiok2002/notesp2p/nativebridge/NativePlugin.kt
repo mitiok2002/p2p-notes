@@ -107,6 +107,13 @@ class VoiceStartArgs {
     var autoStop: Boolean = true
 }
 
+@InvokeArg
+class BgSyncArgs {
+    var enabled: Boolean = false
+    var title: String = "Notes P2P"
+    var text: String = "Background sync"
+}
+
 /**
  * Android glue for Notes P2P. All secrets stay in app-private storage, wrapped by keys that
  * never leave the Android Keystore:
@@ -123,12 +130,21 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
     private val keyStore: KeyStore by lazy { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } }
     private val dbKeyFile get() = File(activity.filesDir, "db.key.enc")
     private val bioFile get() = File(activity.filesDir, "vault.bio.enc")
+    private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var webViewRef: WebView? = null
 
     override fun load(webView: WebView) {
         super.load(webView)
         webViewRef = webView
+        BackgroundSyncService.onNetworkChanged = {
+            mainHandler.post {
+                webViewRef?.evaluateJavascript(
+                    "window.dispatchEvent(new Event('notes-native-network-change'));",
+                    null
+                )
+            }
+        }
     }
 
     private fun keystoreKey(alias: String, biometric: Boolean): SecretKey {
@@ -793,7 +809,43 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject())
     }
 
+    // ------------------------------------------------------------------ background sync
+
+    @Command
+    fun bgSyncStatus(invoke: Invoke) {
+        val enabled = activity
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BG_SYNC_ENABLED, false)
+        invoke.resolve(JSObject().put("supported", true).put("enabled", enabled))
+    }
+
+    @Command
+    fun setBgSync(invoke: Invoke) {
+        val args = invoke.parseArgs(BgSyncArgs::class.java)
+        try {
+            activity
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BG_SYNC_ENABLED, args.enabled)
+                .apply()
+            val appContext = activity.applicationContext
+            val intent = Intent(appContext, BackgroundSyncService::class.java)
+            if (args.enabled) {
+                intent.putExtra(BackgroundSyncService.EXTRA_TITLE, args.title)
+                intent.putExtra(BackgroundSyncService.EXTRA_TEXT, args.text)
+                ContextCompat.startForegroundService(appContext, intent)
+            } else {
+                appContext.stopService(intent)
+            }
+            invoke.resolve(JSObject().put("enabled", args.enabled))
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "Failed to update background sync")
+        }
+    }
+
     companion object {
+        private const val PREFS_NAME = "notes_p2p_native"
+        private const val KEY_BG_SYNC_ENABLED = "bg_sync_enabled"
         private const val VOICE_SAMPLE_RATE = 16000
         private const val VOICE_CHUNK_BYTES = 1920 // 960 samples (~60 ms) at 16 kHz mono 16-bit
         private const val VOICE_MAX_BYTES = 16000 * 2 * 900 // 15 minutes (~28.8 MB) in RAM

@@ -164,6 +164,7 @@ export type VoiceStartResult = { permission_prompted: boolean };
 
 export type VaultStatus = { exists: boolean; unlocked: boolean; autolock_secs: number };
 export type BioStatus = { available: boolean; enabled: boolean; kind: "touch_id" | "fingerprint" | "" };
+export type BgSyncStatus = { supported: boolean; enabled: boolean };
 export type PickedFile = { path: string; name: string; origin: string };
 export type BackupStats = { docs: number; vault_packets: number; blobs: number; bytes: number };
 export type ImportStats = { notes: number; secrets: number; skipped: number };
@@ -328,6 +329,9 @@ export const api = {
   bioEnable: () => invoke("bio_enable"),
   bioUnlock: () => invoke("bio_unlock"),
   bioDisable: () => invoke("bio_disable"),
+  bgSyncStatus: () => invoke<BgSyncStatus>("bg_sync_status"),
+  setBgSync: (enabled: boolean, title: string, text: string) =>
+    invoke<void>("set_bg_sync", { enabled, title, text }),
   copySecret: (text: string) => invoke("copy_secret", { text }),
   pickFile: (kind: "backup" | "bitwarden") => withExternalUi(() => invoke<PickedFile | null>("pick_file", { kind })),
   deletePicked: (file: PickedFile) => invoke("delete_picked", { file }),

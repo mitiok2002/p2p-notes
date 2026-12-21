@@ -11,6 +11,7 @@ export type PrefsState = {
   voiceHotkey: string;
   voiceAutoStop: boolean;
   voiceSaveAudio: boolean;
+  moveCompletedTasks: boolean;
 };
 
 const STORAGE_KEY = "notes-p2p-prefs";
@@ -24,6 +25,7 @@ function loadStored(): PrefsState {
     voiceHotkey: "Alt+Space",
     voiceAutoStop: true,
     voiceSaveAudio: false,
+    moveCompletedTasks: true,
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -37,6 +39,7 @@ function loadStored(): PrefsState {
       voiceHotkey: typeof parsed.voiceHotkey === "string" && parsed.voiceHotkey.trim() ? parsed.voiceHotkey : "Alt+Space",
       voiceAutoStop: typeof parsed.voiceAutoStop === "boolean" ? parsed.voiceAutoStop : true,
       voiceSaveAudio: typeof parsed.voiceSaveAudio === "boolean" ? parsed.voiceSaveAudio : false,
+      moveCompletedTasks: typeof parsed.moveCompletedTasks === "boolean" ? parsed.moveCompletedTasks : true,
     };
   } catch {
     return defaults;
@@ -55,6 +58,7 @@ function saveStored(p: PrefsState) {
         voiceHotkey: p.voiceHotkey,
         voiceAutoStop: p.voiceAutoStop,
         voiceSaveAudio: p.voiceSaveAudio,
+        moveCompletedTasks: p.moveCompletedTasks,
       }),
     );
   } catch {
@@ -124,6 +128,11 @@ export function setVoiceAutoStop(on: boolean) {
 
 export function setVoiceSaveAudio(on: boolean) {
   prefs.voiceSaveAudio = on;
+  saveStored(prefs);
+}
+
+export function setMoveCompletedTasks(on: boolean) {
+  prefs.moveCompletedTasks = on;
   saveStored(prefs);
 }
 

@@ -10,6 +10,7 @@ export {
   setVoiceHotkey,
   setVoiceAutoStop,
   setVoiceSaveAudio,
+  setMoveCompletedTasks,
   initPrefs,
   type ThemePref,
   type FontPref,

@@ -7,6 +7,7 @@
     Download,
     Folder as FolderIcon,
     Laptop,
+    ListChecks,
     Mic,
     Moon,
     Palette,
@@ -19,15 +20,17 @@
     Trash2,
     X,
   } from "@lucide/svelte";
-  import type {
-    AppInfo,
-    AppendMode,
-    Folder,
-    RuleAction,
-    VoiceModelInfo,
-    VoiceRule,
-    VoiceRuleResult,
-    VoiceRulesConfig,
+  import {
+    api,
+    type AppInfo,
+    type AppendMode,
+    type BgSyncStatus,
+    type Folder,
+    type RuleAction,
+    type VoiceModelInfo,
+    type VoiceRule,
+    type VoiceRuleResult,
+    type VoiceRulesConfig,
   } from "../lib/api";
   import { confirmAction } from "../lib/confirm.svelte";
   import { formatDueDate, formatSize, formatSpeed, t, todayIso } from "../lib/i18n";
@@ -35,6 +38,7 @@
     prefs,
     setFont,
     setLang,
+    setMoveCompletedTasks,
     setTheme,
     setVoiceAutoStop,
     setVoiceHotkey,
@@ -121,6 +125,8 @@
   }
 
   let notesOpen = $state(false);
+  let bgSync = $state<BgSyncStatus>({ supported: false, enabled: false });
+  let bgSyncBusy = $state(false);
   let editingRule = $state<{ rule: VoiceRule; isNew: boolean } | null>(null);
   let testerOpen = $state(false);
   let testInput = $state("");
@@ -191,12 +197,27 @@
   onMount(() => {
     void refreshVoiceModels();
     void refreshVoiceRules();
+    api.bgSyncStatus().then((s) => { bgSync = s; }).catch(() => {});
     window.addEventListener("keydown", handleWindowKeydown, true);
     return () => {
       clearTimeout(testTimer);
       window.removeEventListener("keydown", handleWindowKeydown, true);
     };
   });
+
+  async function toggleBgSync() {
+    if (bgSyncBusy || !bgSync.supported) return;
+    const next = !bgSync.enabled;
+    bgSyncBusy = true;
+    try {
+      await api.setBgSync(next, t("app.name"), t("settings.bgSyncNotifText"));
+      bgSync = { ...bgSync, enabled: next };
+    } catch (e) {
+      onerror?.(e);
+    } finally {
+      bgSyncBusy = false;
+    }
+  }
 
   onDestroy(() => {
     voiceState.capturingHotkey = false;
@@ -473,6 +494,45 @@
       </button>
     {/if}
 
+    {#if bgSync.supported}
+      <div
+        class="overflow-hidden rounded-2xl border"
+        style="background: var(--bg-elevated); border-color: var(--border);"
+      >
+        <div class="flex items-center gap-3 px-3.5 py-3">
+          <span
+            class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+            style="background: var(--accent-soft); color: var(--accent-strong);"
+          >
+            <RefreshCw size={18} />
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="text-[14px] font-semibold leading-snug">{t("settings.bgSyncTitle")}</div>
+            <div class="mt-0.5 text-xs" style="color: var(--fg-dim);">
+              {t("settings.bgSyncDesc")}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="np-switch"
+            role="switch"
+            disabled={bgSyncBusy}
+            aria-checked={bgSync.enabled}
+            aria-label={t("settings.bgSyncTitle")}
+            onclick={() => void toggleBgSync()}
+          ></button>
+        </div>
+        {#if bgSync.enabled}
+          <div
+            class="border-t px-3.5 py-2.5 text-xs"
+            style="border-color: var(--border); color: var(--fg-dim);"
+          >
+            {t("settings.bgSyncNotifHint")}
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     <!-- Section 1: Appearance & Language -->
     <section class="flex flex-col gap-2">
       <div class="flex items-center gap-2 px-1">
@@ -583,6 +643,43 @@
           <p class="mt-0.5 text-sm leading-relaxed" style="color: var(--fg-dim)">
             {t("settings.previewBody")}
           </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section: Editor -->
+    <section class="flex flex-col gap-2">
+      <div class="flex items-center gap-2 px-1">
+        <span
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
+          style="background: var(--accent-soft); color: var(--accent-strong)"
+        >
+          <ListChecks size={14} />
+        </span>
+        <span class="text-xs font-semibold tracking-wide uppercase" style="color: var(--fg-dim)">
+          {t("settings.editorSection")}
+        </span>
+      </div>
+
+      <div
+        class="overflow-hidden rounded-2xl border"
+        style="background: var(--bg-elevated); border-color: var(--border)"
+      >
+        <div class="flex items-center justify-between gap-3 px-3.5 py-3">
+          <div class="min-w-0">
+            <div class="text-[13.5px] font-medium leading-snug">{t("settings.moveCompletedTasks")}</div>
+            <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">
+              {t("settings.moveCompletedTasksDesc")}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="np-switch"
+            role="switch"
+            aria-checked={prefs.moveCompletedTasks}
+            aria-label={t("settings.moveCompletedTasks")}
+            onclick={() => setMoveCompletedTasks(!prefs.moveCompletedTasks)}
+          ></button>
         </div>
       </div>
     </section>

@@ -535,6 +535,28 @@ fn bio_disable(app: tauri::AppHandle) -> R<()> {
 }
 
 #[tauri::command]
+fn bg_sync_status(_app: tauri::AppHandle) -> R<tauri_plugin_native::BgSyncStatus> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_native::NativeExt;
+        return _app.native().bg_sync_status();
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(tauri_plugin_native::BgSyncStatus { supported: false, enabled: false })
+}
+
+#[tauri::command]
+fn set_bg_sync(_app: tauri::AppHandle, _enabled: bool, _title: String, _text: String) -> R<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_native::NativeExt;
+        return _app.native().set_bg_sync(_enabled, &_title, &_text);
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
+#[tauri::command]
 async fn copy_secret(app: tauri::AppHandle, s: State<'_, AppState>, text: String) -> R<()> {
     s.core.vault_touch();
     blocking(move || platform::copy_secret(&app, text)).await
@@ -920,6 +942,8 @@ pub fn run() {
             bio_enable,
             bio_unlock,
             bio_disable,
+            bg_sync_status,
+            set_bg_sync,
             copy_secret,
             set_screen_protected,
             pick_file,
