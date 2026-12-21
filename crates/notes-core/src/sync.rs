@@ -128,6 +128,18 @@ pub(crate) async fn start(core: Core, public_network: bool) -> Result<SyncHandle
         .bind()
         .await
         .map_err(|e| anyhow!("bind endpoint: {e}"))?;
+    if public_network {
+        match iroh_mdns_address_lookup::MdnsAddressLookup::builder().build(endpoint.id()) {
+            Ok(mdns) => match endpoint.address_lookup() {
+                Ok(services) => {
+                    services.add(mdns);
+                    info!("mDNS local discovery enabled");
+                }
+                Err(e) => warn!("failed to register mDNS address lookup: {e}"),
+            },
+            Err(e) => warn!("mDNS local discovery unavailable: {e}"),
+        }
+    }
     info!(id = %endpoint.id(), "endpoint bound");
 
     // The router needs the handlers, the handlers need the handle: fill a slot after spawning.
@@ -191,6 +203,11 @@ impl SyncHandle {
 
     pub fn online_peers(&self) -> Vec<EndpointId> {
         self.inner.peers.lock().unwrap().keys().copied().collect()
+    }
+
+    pub async fn network_changed(&self) {
+        self.endpoint().network_change().await;
+        self.inner.wake.notify_one();
     }
 
     pub fn broadcast(&self, doc_id: &str, bytes: &[u8], except: Option<EndpointId>) {
@@ -523,10 +540,20 @@ impl SyncHandle {
 }
 
 async fn dial_loop(handle: SyncHandle) {
+    let mut consecutive_empty_rounds: u32 = 0;
     loop {
         handle.fetch_blobs();
         let connected: HashSet<EndpointId> = handle.online_peers().into_iter().collect();
-        for peer in handle.inner.core.trusted_peers() {
+        let trusted = handle.inner.core.trusted_peers();
+        if !connected.is_empty() || trusted.is_empty() {
+            consecutive_empty_rounds = 0;
+        } else {
+            if consecutive_empty_rounds > 0 {
+                handle.endpoint().network_change().await;
+            }
+            consecutive_empty_rounds = consecutive_empty_rounds.saturating_add(1);
+        }
+        for peer in trusted {
             if connected.contains(&peer) || !handle.inner.dialing.lock().unwrap().insert(peer) {
                 continue;
             }

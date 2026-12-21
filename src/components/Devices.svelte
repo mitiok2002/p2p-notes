@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import QRCode from "qrcode";
-  import { Copy, Laptop, Menu, QrCode, Smartphone, X, Check } from "@lucide/svelte";
+  import { Check, ChevronLeft, Copy, Laptop, Menu, QrCode, Smartphone, X } from "@lucide/svelte";
   import { api, errorText, type AppInfo, type Device } from "../lib/api";
   import { confirmAction } from "../lib/confirm.svelte";
   import { formatDate, t } from "../lib/i18n";
@@ -10,17 +10,19 @@
     info,
     narrow: _narrow,
     showDrawerToggle = false,
+    embedded = false,
     tick,
     onopenDrawer,
-    onback: _onback,
+    onback,
     onerror,
   }: {
     info: AppInfo | null;
     narrow: boolean;
     showDrawerToggle?: boolean;
+    embedded?: boolean;
     tick: number;
     onopenDrawer?: () => void;
-    onback: () => void;
+    onback?: () => void;
     onerror: (e: unknown) => void;
   } = $props();
 
@@ -163,25 +165,41 @@
   const isPhone = (name: string) => /android|phone|oneplus|pixel|galaxy|телефон/i.test(name);
 </script>
 
-<div class="safe-top flex h-full min-h-0 flex-col">
-  <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
-    {#if showDrawerToggle}
+<div class="flex h-full min-h-0 flex-col {embedded ? '' : 'safe-top'}">
+  {#if embedded}
+    <div class="flex shrink-0 items-center gap-2 border-b px-4 py-3" style="border-color: var(--border); background: var(--bg-elevated);">
       <button
         type="button"
-        class="btn"
-        aria-label={t("nav.folders")}
-        title={t("nav.folders")}
-        onclick={() => onopenDrawer?.()}
+        class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+        style="background: var(--bg-hover); color: var(--fg);"
+        aria-label={t("common.back")}
+        title={t("common.back")}
+        onclick={() => onback?.()}
       >
-        <Menu size={18} />
+        <ChevronLeft size={18} />
       </button>
-    {/if}
-    <h1 class="text-base font-semibold">{t("devices.title")}</h1>
-  </header>
+      <h3 class="text-base font-semibold">{t("devices.title")}</h3>
+    </div>
+  {:else}
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
+      {#if showDrawerToggle}
+        <button
+          type="button"
+          class="btn"
+          aria-label={t("nav.folders")}
+          title={t("nav.folders")}
+          onclick={() => onopenDrawer?.()}
+        >
+          <Menu size={18} />
+        </button>
+      {/if}
+      <h1 class="text-base font-semibold">{t("devices.title")}</h1>
+    </header>
+  {/if}
 
   <div class="min-h-0 flex-1 overflow-y-auto">
     <div
-      class="mx-auto flex max-w-xl flex-col gap-6 px-5 pt-5 text-sm"
+      class="mx-auto flex max-w-xl flex-col gap-6 {embedded ? 'px-4 pt-4' : 'px-5 pt-5'} text-sm"
       style="padding-bottom: calc(1.25rem + var(--safe-bottom))"
     >
       <section>

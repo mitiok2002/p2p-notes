@@ -23,6 +23,7 @@ pub struct NoteContent {
     pub title: String,
     pub snippet: String,
     pub body: String,
+    pub source: String,
     pub attachments: Vec<AttachmentRow>,
     pub inline_tags: Vec<String>,
     pub checklist: Vec<ExtractedCheckItem>,
@@ -75,10 +76,13 @@ pub fn extract(note_id: &str, doc: &LoroDoc) -> NoteContent {
     for item in &mut state.checklist {
         item.text = item.text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
+    let meta = doc.get_map("meta");
+    let source = map_str(&meta, "source");
     NoteContent {
         title,
         snippet,
         body: lines.join("\n"),
+        source,
         attachments: state.atts,
         inline_tags,
         checklist: state.checklist,

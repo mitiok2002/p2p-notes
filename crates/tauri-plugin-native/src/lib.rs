@@ -13,6 +13,12 @@ pub struct BioStatus {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BgSyncStatus {
+    pub supported: bool,
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Picked {
     pub path: String,
@@ -60,6 +66,30 @@ mod android {
     #[derive(Deserialize)]
     struct ManifestResp {
         body: String,
+    }
+
+    #[derive(Deserialize)]
+    struct NativeLibDirResp {
+        dir: String,
+    }
+
+    #[derive(Deserialize)]
+    struct OrtPathResp {
+        path: String,
+    }
+
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "camelCase")]
+    struct VoiceStartResp {
+        #[serde(default)]
+        permission_prompted: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct VoiceStopResp {
+        pcm_b64: String,
+        duration_ms: u64,
     }
 
     fn b64(s: &str) -> Result<Vec<u8>, String> {
@@ -137,6 +167,41 @@ mod android {
         pub fn cleanup_stale_updates(&self) -> Result<(), String> {
             self.call::<Value>("cleanupStaleUpdates", json!({})).map(|_| ())
         }
+        pub fn native_lib_dir(&self) -> Result<String, String> {
+            self.call::<NativeLibDirResp>("getNativeLibDir", json!({}))
+                .map(|r| r.dir)
+        }
+        pub fn load_onnx_runtime(&self) -> Result<String, String> {
+            self.call::<OrtPathResp>("loadOnnxRuntime", json!({}))
+                .map(|r| r.path)
+        }
+        pub fn voice_start_recording(&self, auto_stop: bool) -> Result<bool, String> {
+            let v: Value = self.call("voiceStartRecording", json!({ "autoStop": auto_stop }))?;
+            if v.is_null() {
+                return Ok(false);
+            }
+            let resp: VoiceStartResp = serde_json::from_value(v).unwrap_or_default();
+            Ok(resp.permission_prompted)
+        }
+        pub fn voice_stop_recording(&self) -> Result<(Vec<u8>, u64), String> {
+            let r: VoiceStopResp = self.call("voiceStopRecording", json!({}))?;
+            let pcm = b64(&r.pcm_b64)?;
+            Ok((pcm, r.duration_ms))
+        }
+        pub fn voice_cancel_recording(&self) -> Result<(), String> {
+            self.call::<Value>("voiceCancelRecording", json!({}))
+                .map(|_| ())
+        }
+        pub fn bg_sync_status(&self) -> Result<BgSyncStatus, String> {
+            self.call("bgSyncStatus", json!({}))
+        }
+        pub fn set_bg_sync(&self, enabled: bool, title: &str, text: &str) -> Result<(), String> {
+            self.call::<Value>(
+                "setBgSync",
+                json!({ "enabled": enabled, "title": title, "text": text }),
+            )
+            .map(|_| ())
+        }
     }
 
     pub trait NativeExt<R: Runtime> {
@@ -170,7 +235,7 @@ mod android {
         }
 
         pub fn decode(s: &str) -> Option<Vec<u8>> {
-            let mut out = Vec::new();
+            let mut out = Vec::with_capacity(s.len() / 4 * 3);
             let mut buf = 0u32;
             let mut bits = 0;
             for ch in s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=') {

@@ -83,6 +83,8 @@ pub struct Folder {
     pub name: String,
     pub parent_id: String,
     pub created_at: i64,
+    pub color: Option<String>,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -181,6 +183,7 @@ impl Core {
                         &c.title,
                         &c.snippet,
                         &c.body,
+                        &c.source,
                         &c.attachments,
                         &c.inline_tags,
                         &c.checklist,
@@ -222,6 +225,12 @@ impl Core {
     pub fn add_peer_addr(&self, addr: iroh::EndpointAddr) {
         if let Some(s) = self.inner.sync.get() {
             s.add_peer_addr(addr);
+        }
+    }
+
+    pub async fn network_changed(&self) {
+        if let Some(s) = self.inner.sync.get() {
+            s.network_changed().await;
         }
     }
 
@@ -368,6 +377,10 @@ impl Core {
                 s.trust_changed();
             }
         } else if let Some(note_id) = doc_id.strip_prefix(NOTE_PREFIX) {
+            if self.is_note_purged(note_id) {
+                let _ = self.erase_note_locally(note_id, Vec::new());
+                return Ok(());
+            }
             let c = index::extract(note_id, doc);
             for a in &c.attachments {
                 if store::is_pdf_attachment(&a.mime, &a.name) {
@@ -387,6 +400,7 @@ impl Core {
                 &c.title,
                 &c.snippet,
                 &c.body,
+                &c.source,
                 &c.attachments,
                 &c.inline_tags,
                 &c.checklist,
@@ -423,10 +437,24 @@ impl Core {
         doc.get_map("notes")
     }
 
+    fn is_note_purged(&self, note_id: &str) -> bool {
+        let Ok(doc) = self.doc(CATALOG) else {
+            return false;
+        };
+        let Ok(entry) = Self::note_entry(&doc, note_id) else {
+            return false;
+        };
+        matches!(
+            entry.get("purged"),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        )
+    }
+
     fn reindex_catalog(&self) -> Result<()> {
         let doc = self.doc(CATALOG)?;
         let value = Self::catalog_notes(&doc).get_deep_value();
         let LoroValue::Map(notes) = value else { return Ok(()) };
+        let mut purged_ids = Vec::new();
         let store = self.inner.store.lock().unwrap();
         for (id, v) in notes.iter() {
             let LoroValue::Map(m) = v else { continue };
@@ -443,6 +471,7 @@ impl Core {
             let is_checklist = matches!(m.get("is_checklist"), Some(LoroValue::Bool(true)));
             if matches!(m.get("purged"), Some(LoroValue::Bool(true))) {
                 store.index_remove_note(id)?;
+                purged_ids.push(id.to_string());
                 continue;
             }
             let mut explicit_tags = Vec::new();
@@ -471,6 +500,10 @@ impl Core {
                 &explicit_tags,
                 &suppressed_tags,
             )?;
+        }
+        drop(store);
+        for id in purged_ids {
+            let _ = self.erase_note_locally(&id, Vec::new());
         }
         Ok(())
     }
@@ -518,6 +551,15 @@ impl Core {
 
     pub fn pin_note(&self, note_id: &str, pinned: bool) -> Result<()> {
         self.set_note_field(note_id, "pinned", pinned.into())
+    }
+
+    /// Sets the origin source (e.g. `"voice"` or `""`) in the note's Loro `meta` map.
+    pub fn set_note_source(&self, id: &str, source: &str) -> Result<()> {
+        Self::note_entry(&self.doc(CATALOG)?, id)?;
+        self.edit(&note_doc_id(id), |doc| {
+            doc.get_map("meta").insert("source", source)?;
+            Ok(())
+        })
     }
 
     pub fn delete_note(&self, note_id: &str) -> Result<()> {
@@ -706,6 +748,8 @@ impl Core {
                     Some(LoroValue::I64(n)) => *n,
                     _ => 0,
                 };
+                let color = opt_trimmed_str(f.get("color"));
+                let icon = opt_trimmed_str(f.get("icon"));
                 Some((
                     id.to_string(),
                     Folder {
@@ -713,6 +757,8 @@ impl Core {
                         name,
                         parent_id,
                         created_at,
+                        color,
+                        icon,
                     },
                 ))
             })
@@ -778,8 +824,16 @@ impl Core {
         out
     }
 
-    pub fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
+    pub fn create_folder(
+        &self,
+        name: &str,
+        parent_id: Option<&str>,
+        color: Option<&str>,
+        icon: Option<&str>,
+    ) -> Result<String> {
         let parent = parent_id.unwrap_or("").trim();
+        let color = color.map(str::trim).filter(|s| !s.is_empty());
+        let icon = icon.map(str::trim).filter(|s| !s.is_empty());
         let id = uuid::Uuid::new_v4().to_string();
         self.edit(CATALOG, |doc| {
             if !parent.is_empty() {
@@ -795,9 +849,53 @@ impl Core {
             f.insert("name", name)?;
             f.insert("parent_id", parent)?;
             f.insert("created_at", now_ms())?;
+            if let Some(c) = color {
+                f.insert("color", c)?;
+            }
+            if let Some(i) = icon {
+                f.insert("icon", i)?;
+            }
             Ok(())
         })?;
         Ok(id)
+    }
+
+    pub fn update_folder(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        color: Option<Option<&str>>,
+        icon: Option<Option<&str>>,
+    ) -> Result<()> {
+        self.edit(CATALOG, |doc| {
+            let entry = Self::folder_entry(doc, id)?;
+            if matches!(
+                entry.get("deleted"),
+                Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+            ) {
+                bail!("folder not found");
+            }
+            if let Some(n) = name {
+                let trimmed = n.trim();
+                if trimmed.is_empty() {
+                    bail!("folder name cannot be empty");
+                }
+                entry.insert("name", trimmed)?;
+            }
+            if let Some(c) = color {
+                match c.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(val) => entry.insert("color", val)?,
+                    None => entry.insert("color", LoroValue::Null)?,
+                }
+            }
+            if let Some(i) = icon {
+                match i.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(val) => entry.insert("icon", val)?,
+                    None => entry.insert("icon", LoroValue::Null)?,
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn move_folder(&self, id: &str, parent_id: &str) -> Result<()> {
@@ -1132,6 +1230,20 @@ impl Core {
     }
 }
 
+fn opt_trimmed_str(v: Option<&LoroValue>) -> Option<String> {
+    match v {
+        Some(LoroValue::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
 fn validate_doc_id(id: &str) -> Result<()> {
     let ok = id == CATALOG
         || id == GROUP
@@ -1205,11 +1317,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = test_core(dir.path());
 
-        assert!(core.create_folder("Bad", Some("nonexistent")).is_err());
+        assert!(core.create_folder("Bad", Some("nonexistent"), None, None).is_err());
 
-        let root_f = core.create_folder("Work", None).unwrap();
-        let child_f = core.create_folder("Projects", Some(&root_f)).unwrap();
-        let grand_f = core.create_folder("Rust", Some(&child_f)).unwrap();
+        let root_f = core.create_folder("Work", None, None, None).unwrap();
+        let child_f = core.create_folder("Projects", Some(&root_f), None, None).unwrap();
+        let grand_f = core.create_folder("Rust", Some(&child_f), None, None).unwrap();
 
         // Cycle prevention
         assert!(core.move_folder(&root_f, &root_f).is_err());
@@ -1234,8 +1346,8 @@ mod tests {
         assert_eq!(core.list_notes(Some(&root_f), None, false, Some(false), None).unwrap().len(), 2);
 
         // Simulate CRDT cycle A -> B -> A directly in catalog
-        let a = core.create_folder("A", None).unwrap();
-        let b = core.create_folder("B", Some(&a)).unwrap();
+        let a = core.create_folder("A", None, None, None).unwrap();
+        let b = core.create_folder("B", Some(&a), None, None).unwrap();
         core.edit(CATALOG, |doc| {
             Core::folder_entry(doc, &a)?.insert("parent_id", b.as_str())?;
             Ok(())
@@ -1477,5 +1589,168 @@ mod tests {
         core.add_note_tag(&n, "inline", None).unwrap();
         assert_eq!(core.list_tags().unwrap().len(), 1);
         assert_eq!(core.list_notes(None, None, false, None, Some("inline")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn set_note_source_persists_across_reopen_and_reindex() {
+        let dir = tempfile::tempdir().unwrap();
+        let (note_id, vault_note_id) = {
+            let core = test_core(dir.path());
+            let n = core.create_note("").unwrap();
+            write_note(&core, &n, |_, ch| push_paragraph(ch, "Voice memo"));
+            core.set_note_source(&n, "voice").unwrap();
+            assert_eq!(core.list_notes(None, None, false, None, None).unwrap()[0].source, "voice");
+
+            core.vault_create_with("correct horse battery", KdfParams::TEST).unwrap();
+            let vn = core.vault_create_note().unwrap();
+            core.vault_set_note_source(&vn, "voice").unwrap();
+            assert_eq!(core.vault_list(None, false).unwrap()[0].source, "voice");
+            (n, vn)
+        };
+
+        // Reopen core, verify SQLite & vault packet persistence, and force a Loro reindex.
+        let core = test_core(dir.path());
+        assert_eq!(core.list_notes(None, None, false, None, None).unwrap()[0].source, "voice");
+
+        // Clear SQLite index row source and re-run extraction/indexing from Loro doc.
+        {
+            let doc = core.doc(&note_doc_id(&note_id)).unwrap();
+            let c = index::extract(&note_id, &doc);
+            assert_eq!(c.source, "voice");
+            let store = core.inner.store.lock().unwrap();
+            store.index_note_content(&note_id, "", "", "", "", &[], &[], &[]).unwrap();
+            assert_eq!(store.list_notes(None, None, false, None).unwrap()[0].source, "");
+            store
+                .index_note_content(
+                    &note_id,
+                    &c.title,
+                    &c.snippet,
+                    &c.body,
+                    &c.source,
+                    &c.attachments,
+                    &c.inline_tags,
+                    &c.checklist,
+                )
+                .unwrap();
+        }
+        assert_eq!(core.list_notes(None, None, false, None, None).unwrap()[0].source, "voice");
+
+        core.vault_unlock("correct horse battery").unwrap();
+        let vrows = core.vault_list(None, false).unwrap();
+        assert_eq!(vrows.len(), 1);
+        assert_eq!(vrows[0].id, vault_note_id);
+        assert_eq!(vrows[0].source, "voice");
+    }
+
+    #[test]
+    fn folder_color_icon_create_update_clear_and_compat() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+
+        // Create with color/icon (whitespace trimmed) and without (backward compat).
+        let styled_id = core
+            .create_folder("Work", None, Some("  #3b82f6  "), Some(" briefcase "))
+            .unwrap();
+        let plain_id = core.create_folder("Plain", None, Some("   "), None).unwrap();
+
+        let folders = core.folders().unwrap();
+        let styled = folders.iter().find(|f| f.id == styled_id).unwrap();
+        assert_eq!(styled.color.as_deref(), Some("#3b82f6"));
+        assert_eq!(styled.icon.as_deref(), Some("briefcase"));
+
+        let plain = folders.iter().find(|f| f.id == plain_id).unwrap();
+        assert_eq!(plain.color, None);
+        assert_eq!(plain.icon, None);
+
+        // Update name, color, and icon.
+        core.update_folder(&styled_id, Some("  Workspaces  "), Some(Some("#0f766e")), Some(Some("star")))
+            .unwrap();
+        let folders = core.folders().unwrap();
+        let styled = folders.iter().find(|f| f.id == styled_id).unwrap();
+        assert_eq!(styled.name, "Workspaces");
+        assert_eq!(styled.color.as_deref(), Some("#0f766e"));
+        assert_eq!(styled.icon.as_deref(), Some("star"));
+
+        // Clear color via explicit None and icon via whitespace-only string -> stored as LoroValue::Null.
+        core.update_folder(&styled_id, None, Some(None), Some(Some("   "))).unwrap();
+        let folders = core.folders().unwrap();
+        let styled = folders.iter().find(|f| f.id == styled_id).unwrap();
+        assert_eq!(styled.name, "Workspaces");
+        assert_eq!(styled.color, None);
+        assert_eq!(styled.icon, None);
+
+        let doc = core.doc(CATALOG).unwrap();
+        let raw = Core::folder_entry(&doc, &styled_id).unwrap().get_deep_value();
+        let LoroValue::Map(m) = raw else { panic!("expected map") };
+        assert_eq!(m.get("color"), Some(&LoroValue::Null));
+        assert_eq!(m.get("icon"), Some(&LoroValue::Null));
+
+        // Empty trimmed name is rejected.
+        assert!(core.update_folder(&styled_id, Some("   "), None, None).is_err());
+
+        // Tombstoned folder rejects updates.
+        core.delete_folder(&styled_id).unwrap();
+        assert!(core.update_folder(&styled_id, Some("Nope"), None, None).is_err());
+
+        // Legacy folder entry missing color/icon keys decodes cleanly as None.
+        core.edit(CATALOG, |doc| {
+            let f = doc.get_map("folders").insert_container("legacy-id", LoroMap::new())?;
+            f.insert("name", "Legacy")?;
+            f.insert("parent_id", "")?;
+            f.insert("created_at", 1_i64)?;
+            Ok(())
+        })
+        .unwrap();
+        let folders = core.folders().unwrap();
+        let legacy = folders.iter().find(|f| f.id == "legacy-id").unwrap();
+        assert_eq!(legacy.name, "Legacy");
+        assert_eq!(legacy.color, None);
+        assert_eq!(legacy.icon, None);
+    }
+
+    #[test]
+    fn late_update_does_not_resurrect_purged_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = test_core(dir.path());
+        let note_id = core.create_note("").unwrap();
+        write_note(&core, &note_id, |_, ch| push_paragraph(ch, "Initial content"));
+        assert_eq!(core.list_notes(None, None, false, None, None).unwrap().len(), 1);
+
+        core.purge_note(&note_id).unwrap();
+        assert!(core.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(core.list_notes(None, None, true, None, None).unwrap().is_empty());
+
+        // Simulate a late note:<id> update arriving from a peer after catalog marked it purged.
+        let late_doc = LoroDoc::new();
+        let root = late_doc.get_map("doc");
+        root.insert("nodeName", "doc").unwrap();
+        root.insert_container("attributes", LoroMap::new()).unwrap();
+        let children = root.insert_container("children", LoroList::new()).unwrap();
+        push_paragraph(&children, "Zombie content");
+        late_doc.commit();
+        let late_bytes = late_doc.export(ExportMode::Snapshot).unwrap();
+        let peer = iroh::SecretKey::generate().public();
+
+        core.apply_update(&note_doc_id(&note_id), &late_bytes, Origin::Peer(peer))
+            .unwrap();
+
+        assert!(core.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(core.list_notes(None, None, true, None, None).unwrap().is_empty());
+        assert!(!core.inner.docs.lock().unwrap().contains_key(&note_doc_id(&note_id)));
+
+        // Also ensure catalog reindex marking a previously present note purged erases it locally.
+        let note2 = core.create_note("").unwrap();
+        write_note(&core, &note2, |_, ch| push_paragraph(ch, "Second note"));
+        assert!(core.inner.docs.lock().unwrap().contains_key(&note_doc_id(&note2)));
+        let remote_cat = LoroDoc::new();
+        remote_cat.import(&core.doc(CATALOG).unwrap().export(ExportMode::Snapshot).unwrap()).unwrap();
+        let before = remote_cat.oplog_vv();
+        Core::note_entry(&remote_cat, &note2).unwrap().insert("purged", true).unwrap();
+        remote_cat.commit();
+        let cat_update = remote_cat.export(ExportMode::updates(&before)).unwrap();
+        core.apply_update(CATALOG, &cat_update, Origin::Peer(peer)).unwrap();
+        assert!(core.list_notes(None, None, false, None, None).unwrap().is_empty());
+        assert!(core.list_notes(None, None, true, None, None).unwrap().is_empty());
+        assert!(!core.inner.docs.lock().unwrap().contains_key(&note_doc_id(&note2)));
     }
 }

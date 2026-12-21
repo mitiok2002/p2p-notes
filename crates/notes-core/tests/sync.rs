@@ -110,7 +110,7 @@ async fn pair_sync_merge_and_attachments() {
     .await;
 
     // folders and trash travel through the catalog
-    let f = mac.create_folder("Работа", None).unwrap();
+    let f = mac.create_folder("Работа", None, None, None).unwrap();
     mac.move_note(&b, &f).unwrap();
     wait_for("folder move", || phone.list_notes(Some(&f), None, false, None, None).unwrap().len() == 1).await;
     phone.delete_note(&b).unwrap();

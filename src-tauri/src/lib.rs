@@ -1,7 +1,9 @@
 //! Tauri shell: thin commands over `notes-core`. All logic lives in the core crate.
 
+mod hud;
 mod platform;
 mod updater;
+mod voice;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use notes_core::{
@@ -159,8 +161,41 @@ fn purge_note(s: State<'_, AppState>, id: String) -> R<()> {
 }
 
 #[tauri::command]
-fn create_folder(s: State<'_, AppState>, name: String, parent_id: Option<String>) -> R<String> {
-    s.core.create_folder(name.trim(), parent_id.as_deref()).map_err(err)
+fn create_folder(
+    s: State<'_, AppState>,
+    name: String,
+    parent_id: Option<String>,
+    color: Option<String>,
+    icon: Option<String>,
+) -> R<String> {
+    s.core
+        .create_folder(name.trim(), parent_id.as_deref(), color.as_deref(), icon.as_deref())
+        .map_err(err)
+}
+
+#[tauri::command]
+fn update_folder(
+    s: State<'_, AppState>,
+    id: String,
+    name: Option<String>,
+    color: Option<String>,
+    clear_color: Option<bool>,
+    icon: Option<String>,
+    clear_icon: Option<bool>,
+) -> R<()> {
+    let color_opt = if clear_color == Some(true) {
+        Some(None)
+    } else {
+        color.as_deref().map(Some)
+    };
+    let icon_opt = if clear_icon == Some(true) {
+        Some(None)
+    } else {
+        icon.as_deref().map(Some)
+    };
+    s.core
+        .update_folder(&id, name.as_deref(), color_opt, icon_opt)
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -278,6 +313,12 @@ fn devices(s: State<'_, AppState>) -> R<Vec<Device>> {
 }
 
 #[tauri::command]
+async fn sync_network_changed(s: State<'_, AppState>) -> R<()> {
+    s.core.network_changed().await;
+    Ok(())
+}
+
+#[tauri::command]
 fn rename_device(s: State<'_, AppState>, name: String) -> R<()> {
     s.core.rename_device(name.trim()).map_err(err)
 }
@@ -299,12 +340,12 @@ async fn join(s: State<'_, AppState>, code: String) -> R<String> {
 }
 
 #[derive(Serialize)]
-struct AttachmentInfo {
-    hash: String,
-    key: String,
-    size: u64,
-    name: String,
-    mime: String,
+pub(crate) struct AttachmentInfo {
+    pub hash: String,
+    pub key: String,
+    pub size: u64,
+    pub name: String,
+    pub mime: String,
 }
 
 #[tauri::command]
@@ -492,6 +533,28 @@ async fn bio_unlock(app: tauri::AppHandle, s: State<'_, AppState>) -> R<()> {
 #[tauri::command]
 fn bio_disable(app: tauri::AppHandle) -> R<()> {
     platform::bio_disable(&app)
+}
+
+#[tauri::command]
+fn bg_sync_status(_app: tauri::AppHandle) -> R<tauri_plugin_native::BgSyncStatus> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_native::NativeExt;
+        return _app.native().bg_sync_status();
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(tauri_plugin_native::BgSyncStatus { supported: false, enabled: false })
+}
+
+#[tauri::command]
+fn set_bg_sync(_app: tauri::AppHandle, _enabled: bool, _title: String, _text: String) -> R<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_native::NativeExt;
+        return _app.native().set_bg_sync(_enabled, &_title, &_text);
+    }
+    #[cfg(not(target_os = "android"))]
+    Ok(())
 }
 
 #[tauri::command]
@@ -701,12 +764,17 @@ fn default_device_name() -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "notes_core=info,notes_p2p_lib=info".into()),
-        )
-        .try_init();
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "notes_core=info,notes_p2p_lib=info".into());
+    #[cfg(target_os = "android")]
+    {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        if let Ok(layer) = tracing_android::layer("notes-p2p") {
+            let _ = tracing_subscriber::registry().with(env_filter).with(layer).try_init();
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = tracing_subscriber::fmt().with_env_filter(env_filter).try_init();
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -714,7 +782,9 @@ pub fn run() {
     #[cfg(not(target_os = "android"))]
     let builder = builder.plugin(tauri_plugin_dialog::init());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = builder
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
     builder
         .setup(|app| {
             // NOTES_DATA_DIR lets a second copy run on the same machine (sync testing).
@@ -725,6 +795,11 @@ pub fn run() {
             let device_name = std::env::var("NOTES_DEVICE_NAME").unwrap_or_else(|_| default_device_name());
             let db_key = platform::database_key(app.handle())?;
             let core = Core::open(&Config { data_dir, device_name, public_network: true, db_key })?;
+            app.manage(voice::VoiceManager::new(
+                core.data_dir().join("models"),
+                core.data_dir().join("voice_rules.json"),
+            ));
+            app.manage(AppState { core: core.clone() });
             let handle = app.handle().clone();
             let mut events = core.subscribe();
             tauri::async_runtime::spawn(async move {
@@ -769,13 +844,40 @@ pub fn run() {
             }
             #[cfg(target_os = "android")]
             {
-                use tauri_plugin_native::NativeExt;
-                let cleanup_handle = app.handle().clone();
+                let ort_handle = app.handle().clone();
                 std::thread::spawn(move || {
-                    let _ = cleanup_handle.native().cleanup_stale_updates();
+                    use tauri_plugin_native::NativeExt;
+                    match ort_handle.native().load_onnx_runtime() {
+                        Ok(path) if !path.is_empty() => {
+                            std::env::set_var("ORT_DYLIB_PATH", &path);
+                            if let Err(e) =
+                                notes_ai::init_ort_dynamic_if_needed(Some(std::path::Path::new(&path)))
+                            {
+                                tracing::warn!("onnxruntime init failed at {path}: {e:#}");
+                            } else {
+                                tracing::info!("onnxruntime initialized from {path}");
+                            }
+                        }
+                        Ok(_) => {
+                            tracing::warn!("load_onnx_runtime returned empty path; trying fallback");
+                            if let Err(e) = notes_ai::init_ort_dynamic_if_needed(None) {
+                                tracing::warn!("onnxruntime fallback init failed: {e:#}");
+                            } else {
+                                tracing::info!("onnxruntime initialized via fallback");
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!("load_onnx_runtime failed: {e}");
+                            if let Err(e) = notes_ai::init_ort_dynamic_if_needed(None) {
+                                tracing::warn!("onnxruntime fallback init failed: {e:#}");
+                            } else {
+                                tracing::info!("onnxruntime initialized via fallback");
+                            }
+                        }
+                    }
+                    let _ = ort_handle.native().cleanup_stale_updates();
                 });
             }
-            app.manage(AppState { core });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -791,6 +893,7 @@ pub fn run() {
             restore_note,
             purge_note,
             create_folder,
+            update_folder,
             move_folder,
             rename_folder,
             delete_folder,
@@ -811,6 +914,7 @@ pub fn run() {
             create_note_list,
             pdf_text_preview,
             devices,
+            sync_network_changed,
             rename_device,
             remove_device,
             invite_code,
@@ -841,6 +945,8 @@ pub fn run() {
             bio_enable,
             bio_unlock,
             bio_disable,
+            bg_sync_status,
+            set_bg_sync,
             copy_secret,
             set_screen_protected,
             pick_file,
@@ -854,6 +960,22 @@ pub fn run() {
             save_text_file,
             check_for_update,
             install_update,
+            voice::voice_models,
+            voice::voice_download_model,
+            voice::voice_cancel_download,
+            voice::voice_delete_model,
+            voice::voice_select_model,
+            voice::voice_start,
+            voice::voice_stop,
+            voice::voice_cancel,
+            voice::voice_get_rules,
+            voice::voice_save_rules,
+            voice::voice_reset_rules,
+            voice::voice_test_rules,
+            voice::set_note_source,
+            voice::set_global_voice_hotkey,
+            hud::show_voice_hud,
+            hud::hide_voice_hud,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

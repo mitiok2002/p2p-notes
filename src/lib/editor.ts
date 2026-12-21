@@ -12,10 +12,11 @@ import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
-import { LoroSyncPlugin, LoroUndoPlugin, redo, undo } from "loro-prosemirror";
-import { api, type AttachmentInfo } from "./api";
+import { LoroSyncPlugin, LoroUndoPlugin, canRedo, canUndo, redo, undo } from "loro-prosemirror";
+import { api, type AttachmentInfo, type ParsedTaskItem, type VoiceResult } from "./api";
 import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
+import { prefs } from "./prefs";
 
 export const MAX_ATTACHMENT = 500 * 1024 * 1024;
 const FLUSH_DEBOUNCE_MS = 250;
@@ -73,7 +74,17 @@ const ICONS = {
     '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
     12,
   ),
+  play: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+  pause: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>',
 };
+
+function formatAudioTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const whole = Math.floor(sec);
+  const m = Math.floor(whole / 60);
+  const s = String(whole % 60).padStart(2, "0");
+  return `${m}:${s}`;
+}
 
 // ------------------------------------------------------------------------------ Attachment
 
@@ -108,14 +119,171 @@ const Attachment = Node.create<{ isVault: boolean }>({
       dom.className = "attachment";
       dom.contentEditable = "false";
       let url: string | null = null;
+      let audioEl: HTMLAudioElement | null = null;
       let cancelWait: (() => void) | null = null;
       let pdfOpen = false;
       let pdfTextCache: string | null | undefined = undefined;
       let pdfLoading = false;
       let currentState: "ready" | "missing" | "loading" = "loading";
+      let destroyed = false;
 
       const isImage = a.mime?.startsWith("image/");
+      const isAudio = a.mime?.startsWith("audio/");
       const isPdf = !isVault && (a.mime === "application/pdf" || a.name?.toLowerCase().endsWith(".pdf"));
+
+      const cleanupAudio = () => {
+        if (audioEl) {
+          audioEl.pause();
+          audioEl.removeAttribute("src");
+          audioEl.load();
+          audioEl = null;
+        }
+      };
+
+      const renderAudioCard = () => {
+        if (!audioEl) return;
+        currentState = "ready";
+        dom.replaceChildren();
+
+        const card = document.createElement("div");
+        card.className = "audio-card";
+
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "audio-play-btn";
+        playBtn.setAttribute("aria-label", t("voice.audioPlay"));
+        playBtn.innerHTML = ICONS.play;
+
+        const mid = document.createElement("div");
+        mid.className = "audio-mid";
+
+        const titleRow = document.createElement("div");
+        titleRow.className = "audio-title-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "audio-name";
+        nameEl.textContent = a.name || t("editor.fileDefault");
+        const timeEl = document.createElement("span");
+        timeEl.className = "audio-time";
+        timeEl.textContent = "0:00 / 0:00";
+        titleRow.append(nameEl, timeEl);
+
+        const track = document.createElement("div");
+        track.className = "audio-track";
+        track.setAttribute("role", "slider");
+        track.tabIndex = 0;
+        track.setAttribute("aria-label", t("voice.audioSeek"));
+        track.setAttribute("aria-valuemin", "0");
+        track.setAttribute("aria-valuemax", "100");
+        track.setAttribute("aria-valuenow", "0");
+        const fill = document.createElement("div");
+        fill.className = "audio-fill";
+        fill.style.width = "0%";
+        track.append(fill);
+
+        const foot = document.createElement("div");
+        foot.className = "audio-foot";
+        const metaLeft = document.createElement("span");
+        metaLeft.className = "tabular-nums";
+        metaLeft.textContent = `${formatSize(a.size)} · ${t("voice.audioFormat")}`;
+        const footRight = document.createElement("span");
+        footRight.className = "audio-foot-right";
+        const encBadge = document.createElement("span");
+        encBadge.textContent = `🔒 ${t("voice.audioEncrypted")}`;
+        const exportBtn = document.createElement("button");
+        exportBtn.type = "button";
+        exportBtn.className = "attachment-btn audio-export-btn";
+        exportBtn.textContent = isMobile() ? t("editor.fileSave") : t("editor.fileOpen");
+        exportBtn.onclick = async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            if (isMobile()) await saveToDevice(a);
+            else await api.openAttachment(a.hash, a.key, a.name);
+          } catch (err) {
+            window.dispatchEvent(new CustomEvent("notes-error", { detail: err }));
+          }
+        };
+        footRight.append(encBadge, exportBtn);
+        foot.append(metaLeft, footRight);
+
+        mid.append(titleRow, track, foot);
+        card.append(playBtn, mid);
+        dom.append(card);
+
+        const el = audioEl;
+        const syncUi = () => {
+          const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+          const cur = Math.min(dur || el.currentTime, el.currentTime || 0);
+          const pct = dur > 0 ? Math.min(100, Math.max(0, (cur / dur) * 100)) : 0;
+          timeEl.textContent = `${formatAudioTime(cur)} / ${formatAudioTime(dur)}`;
+          fill.style.width = `${pct.toFixed(1)}%`;
+          track.setAttribute("aria-valuenow", String(Math.round(pct)));
+          const playing = !el.paused && !el.ended;
+          playBtn.innerHTML = playing ? ICONS.pause : ICONS.play;
+          playBtn.setAttribute("aria-label", playing ? t("voice.audioPause") : t("voice.audioPlay"));
+        };
+
+        el.onloadedmetadata = syncUi;
+        el.ontimeupdate = syncUi;
+        el.onplay = syncUi;
+        el.onpause = syncUi;
+        el.onended = () => {
+          el.currentTime = 0;
+          syncUi();
+        };
+        el.onerror = () => {
+          toast(t("voice.audioError"));
+        };
+
+        playBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (el.paused) {
+            void el.play().catch(() => toast(t("voice.audioError")));
+          } else {
+            el.pause();
+          }
+        };
+
+        const seekAt = (clientX: number) => {
+          const rect = track.getBoundingClientRect();
+          if (rect.width <= 0 || !Number.isFinite(el.duration) || el.duration <= 0) return;
+          const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+          el.currentTime = ratio * el.duration;
+          syncUi();
+        };
+        let scrubbing = false;
+        track.onpointerdown = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          scrubbing = true;
+          track.setPointerCapture?.(e.pointerId);
+          seekAt(e.clientX);
+        };
+        track.onpointermove = (e) => {
+          if (scrubbing) seekAt(e.clientX);
+        };
+        track.onpointerup = () => {
+          scrubbing = false;
+        };
+        track.onpointercancel = () => {
+          scrubbing = false;
+        };
+        track.onkeydown = (e) => {
+          if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            el.currentTime = Math.min(el.duration, el.currentTime + 2);
+            syncUi();
+          } else if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            el.currentTime = Math.max(0, el.currentTime - 2);
+            syncUi();
+          }
+        };
+
+        syncUi();
+      };
 
       const renderCard = (state: "ready" | "missing" | "loading") => {
         currentState = state;
@@ -232,6 +400,7 @@ const Attachment = Node.create<{ isVault: boolean }>({
         if (isImage) {
           try {
             const data = await api.readAttachment(a.hash, a.key);
+            if (destroyed) return;
             if (url) URL.revokeObjectURL(url);
             url = URL.createObjectURL(new Blob([data as BlobPart], { type: a.mime }));
             dom.replaceChildren();
@@ -240,14 +409,29 @@ const Attachment = Node.create<{ isVault: boolean }>({
             img.alt = a.name;
             img.className = "attachment-image";
             dom.append(img);
+            currentState = "ready";
           } catch {
-            renderCard("missing");
+            if (!destroyed) renderCard("missing");
+          }
+        } else if (isAudio) {
+          try {
+            const data = await api.readAttachment(a.hash, a.key);
+            if (destroyed) return;
+            cleanupAudio();
+            if (url) URL.revokeObjectURL(url);
+            url = URL.createObjectURL(new Blob([data as BlobPart], { type: a.mime || "audio/wav" }));
+            audioEl = new Audio(url);
+            audioEl.preload = "metadata";
+            renderAudioCard();
+          } catch {
+            if (!destroyed) renderCard("missing");
           }
         } else renderCard("ready");
       };
 
       const onPrefs = () => {
-        if (!isImage || currentState !== "ready") renderCard(currentState);
+        if (isAudio && currentState === "ready" && audioEl) renderAudioCard();
+        else if (!isImage || currentState !== "ready") renderCard(currentState);
       };
       window.addEventListener("notes-prefs-changed", onPrefs);
 
@@ -257,10 +441,12 @@ const Attachment = Node.create<{ isVault: boolean }>({
         dom,
         ignoreMutation: () => true,
         stopEvent: (e: Event) =>
-          (e.type === "click" || e.type === "mousedown") &&
-          Boolean((e.target as HTMLElement | null)?.closest("button, a, .attachment-pdf-text")),
+          (e.type === "click" || e.type === "mousedown" || e.type === "pointerdown") &&
+          Boolean((e.target as HTMLElement | null)?.closest("button, a, .attachment-pdf-text, .audio-track")),
         destroy() {
+          destroyed = true;
           cancelWait?.();
+          cleanupAudio();
           window.removeEventListener("notes-prefs-changed", onPrefs);
           if (url) URL.revokeObjectURL(url);
         },
@@ -584,6 +770,56 @@ function openDuePopover(
   activeDuePopover = { anchorBtn: dueBtn, close };
 }
 
+function moveTaskItemInList(editor: Editor, itemPos: number, expectedChecked: boolean) {
+  if (editor.isDestroyed || !editor.isEditable) return;
+  const doc = editor.state.doc;
+  if (itemPos < 0 || itemPos >= doc.content.size) return;
+  const itemNode = doc.nodeAt(itemPos);
+  if (!itemNode || itemNode.type.name !== "taskItem") return;
+  if (Boolean(itemNode.attrs.checked) !== expectedChecked) return;
+
+  const $pos = doc.resolve(itemPos);
+  if ($pos.parent.type.name !== "taskList") return;
+  const listNode = $pos.parent;
+  const childCount = listNode.childCount;
+  if (childCount <= 1) return;
+
+  const itemIndex = $pos.index();
+  const itemFrom = itemPos;
+  const itemTo = itemPos + itemNode.nodeSize;
+
+  if (expectedChecked) {
+    if (itemIndex === childCount - 1) return;
+    const listEnd = $pos.end();
+    const tr = editor.state.tr;
+    tr.delete(itemFrom, itemTo);
+    const insertPos = tr.mapping.map(listEnd);
+    tr.insert(insertPos, itemNode);
+    editor.view.dispatch(tr);
+    return;
+  }
+
+  let firstCheckedIdx = -1;
+  let firstCheckedPos = -1;
+  let curPos = $pos.start();
+  for (let i = 0; i < childCount; i++) {
+    const child = listNode.child(i);
+    if (i !== itemIndex && Boolean(child.attrs.checked)) {
+      firstCheckedIdx = i;
+      firstCheckedPos = curPos;
+      break;
+    }
+    curPos += child.nodeSize;
+  }
+  if (firstCheckedIdx === -1 || itemIndex < firstCheckedIdx) return;
+
+  const tr = editor.state.tr;
+  tr.delete(itemFrom, itemTo);
+  const insertPos = tr.mapping.map(firstCheckedPos, -1);
+  tr.insert(insertPos, itemNode);
+  editor.view.dispatch(tr);
+}
+
 const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>({
   addOptions() {
     const parent = this.parent?.();
@@ -610,6 +846,7 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
     const isVault = this.options.isVault;
     return ({ node, HTMLAttributes, getPos, editor }) => {
       let currentNode = node;
+      let moveTimer: ReturnType<typeof setTimeout> | null = null;
       const listItem = document.createElement("li");
       const checkboxWrapper = document.createElement("label");
       const checkbox = document.createElement("input");
@@ -638,7 +875,6 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
         if (typeof getPos === "function") {
           editor
             .chain()
-            .focus(undefined, { scrollIntoView: false })
             .command(({ tr }) => {
               const position = getPos();
               if (typeof position !== "number") return false;
@@ -647,6 +883,18 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
               return true;
             })
             .run();
+          if (moveTimer !== null) {
+            clearTimeout(moveTimer);
+            moveTimer = null;
+          }
+          if (prefs.moveCompletedTasks) {
+            moveTimer = setTimeout(() => {
+              moveTimer = null;
+              if (editor.isDestroyed || !editor.isEditable || typeof getPos !== "function") return;
+              const pos = getPos();
+              if (typeof pos === "number") moveTaskItemInList(editor, pos, checked);
+            }, 320);
+          }
         }
       });
 
@@ -755,6 +1003,10 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
           return true;
         },
         destroy() {
+          if (moveTimer !== null) {
+            clearTimeout(moveTimer);
+            moveTimer = null;
+          }
           if (dueBtn && activeDuePopover?.anchorBtn === dueBtn) activeDuePopover.close(false);
           window.removeEventListener("notes-prefs-changed", onPrefs);
         },
@@ -1236,6 +1488,14 @@ export function openNote(
 
   const scheduleFlush = () => {
     pendingDirty = true;
+    if (document.hidden) {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      queueMicrotask(flushNow);
+      return;
+    }
     if (flushTimer !== null) clearTimeout(flushTimer);
     flushTimer = setTimeout(flushNow, FLUSH_DEBOUNCE_MS);
     if (maxWaitTimer === null) {
@@ -1279,6 +1539,24 @@ export function openNote(
     editorProps: {
       attributes: { class: "note-editor np-editor-body", spellcheck: "true" },
       handleDOMEvents: {
+        beforeinput(view, event) {
+          if (event.inputType !== "deleteContentBackward" || !view.editable) return false;
+          const { selection } = view.state;
+          if (!selection.empty) return false;
+          const { $from } = selection;
+          if (
+            $from.parent.type.name === "paragraph" &&
+            $from.parent.content.size === 0 &&
+            $from.parentOffset === 0 &&
+            $from.depth >= 2 &&
+            $from.node($from.depth - 1).type.name === "taskItem"
+          ) {
+            event.preventDefault();
+            editor.commands.liftListItem("taskItem");
+            return true;
+          }
+          return false;
+        },
         pointerdown(view, event) {
           touchTap = null;
           if (
@@ -1428,5 +1706,285 @@ export function openNote(
   };
 }
 
+function voiceTimestamp(): string {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+function splitVoiceTitleAndBody(raw: string): { title: string; body: string } {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length >= 2 && lines[0].length <= 60) {
+    return {
+      title: lines[0].replace(/\.+$/, "") || lines[0],
+      body: lines.slice(1).join("\n"),
+    };
+  }
+
+  const m = raw.match(/^(.+?[.!?…])(?:\s+)([\s\S]+)$/);
+  if (m) {
+    const first = m[1].trim();
+    const rest = m[2].trim();
+    if (first.length >= 3 && first.length <= 60 && rest.length > 0) {
+      return {
+        title: first.replace(/\.+$/, "") || first,
+        body: rest,
+      };
+    }
+  }
+
+  return {
+    title: t("voice.noteDefaultTitle", { time: voiceTimestamp() }),
+    body: raw,
+  };
+}
+
+function buildTaskItemNodes(items: ParsedTaskItem[]): Record<string, unknown>[] {
+  return items.map((item) => ({
+    type: "taskItem",
+    attrs: { checked: false, due: item.due ?? null },
+    content: [
+      {
+        type: "paragraph",
+        content: item.text ? [{ type: "text", text: item.text }] : [],
+      },
+    ],
+  }));
+}
+
+function buildTaskListNode(items: ParsedTaskItem[]): Record<string, unknown> {
+  return {
+    type: "taskList",
+    content: buildTaskItemNodes(items),
+  };
+}
+
+function appendItemsToExistingTaskList(
+  editor: Editor,
+  items: ParsedTaskItem[],
+  preferCursorList: boolean,
+): boolean {
+  let target: { pos: number; node: PMNode } | null = null;
+  if (preferCursorList) {
+    const { $from } = editor.state.selection;
+    for (let d = $from.depth; d >= 1; d--) {
+      const node = $from.node(d);
+      if (node.type.name === "taskList") {
+        target = { pos: $from.before(d), node };
+        break;
+      }
+    }
+  }
+  if (!target) {
+    editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "taskList") {
+        target = { pos, node };
+        return false;
+      }
+    });
+  }
+  if (!target) return false;
+  const insertPos = target.pos + target.node.nodeSize - 1;
+  return editor.chain().insertContentAt(insertPos, buildTaskItemNodes(items)).run();
+}
+
+function buildRawBlockquote(rawText: string): Record<string, unknown> {
+  return {
+    type: "blockquote",
+    content: [
+      {
+        type: "paragraph",
+        content: [{ type: "text", text: `${t("voice.rawTranscriptPrefix")} ${rawText}` }],
+      },
+    ],
+  };
+}
+
+function isEditorDocEmpty(editor: Editor): boolean {
+  const doc = editor.state.doc;
+  if (doc.textContent.trim().length > 0) return false;
+  let hasMedia = false;
+  doc.descendants((node) => {
+    if (node.type.name === "attachment" || node.type.name === "secret" || node.type.name === "image") {
+      hasMedia = true;
+      return false;
+    }
+  });
+  return !hasMedia;
+}
+
+export function insertVoiceResult(
+  editor: Editor,
+  result: VoiceResult,
+  opts?: { mode?: "new" | "append" | "inline"; asNewNote?: boolean },
+) {
+  const raw = result.text.trim();
+  const st = result.structured ?? null;
+  const requestedMode = opts?.mode ?? (opts?.asNewNote ? "new" : "inline");
+  const mode = requestedMode === "inline" && isEditorDocEmpty(editor) ? "new" : requestedMode;
+
+  if (mode === "new") {
+    const nodes: Record<string, unknown>[] = [];
+    if (st && st.rule_id) {
+      const titleText = st.title?.trim() || t("voice.noteDefaultTitle", { time: voiceTimestamp() });
+      nodes.push({ type: "paragraph", content: [{ type: "text", text: titleText }] });
+      if (st.items.length > 0) {
+        nodes.push(buildTaskListNode(st.items));
+      } else {
+        const paras =
+          st.paragraphs.length > 0
+            ? st.paragraphs
+            : st.cleaned_text.trim()
+              ? [st.cleaned_text.trim()]
+              : [];
+        for (const line of paras.map((l) => l.trim()).filter(Boolean)) {
+          nodes.push({ type: "paragraph", content: [{ type: "text", text: line }] });
+        }
+      }
+      if (st.keep_raw && st.raw_text.trim()) {
+        nodes.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        nodes.push({ type: "attachment", attrs: result.attachment });
+      }
+      editor.chain().insertContent(nodes).run();
+      return;
+    }
+
+    const effective = st?.cleaned_text?.trim() || raw;
+    if (effective) {
+      const { title, body } = splitVoiceTitleAndBody(effective);
+      nodes.push({ type: "paragraph", content: [{ type: "text", text: title }] });
+      for (const line of body.split(/\n+/).map((l) => l.trim()).filter(Boolean)) {
+        nodes.push({ type: "paragraph", content: [{ type: "text", text: line }] });
+      }
+    } else {
+      nodes.push({
+        type: "paragraph",
+        content: [{ type: "text", text: t("voice.noteDefaultTitle", { time: voiceTimestamp() }) }],
+      });
+    }
+    if (st?.keep_raw && st.raw_text.trim() && st.raw_text.trim() !== effective) {
+      nodes.push(buildRawBlockquote(st.raw_text.trim()));
+    }
+    if (result.attachment) {
+      nodes.push({ type: "attachment", attrs: result.attachment });
+    }
+    editor.chain().insertContent(nodes).run();
+    return;
+  }
+
+  if (mode === "append") {
+    const endPos = () => editor.state.doc.content.size;
+    if (st && st.items.length > 0) {
+      const appended = appendItemsToExistingTaskList(editor, st.items, false);
+      if (!appended) {
+        editor.chain().insertContentAt(endPos(), buildTaskListNode(st.items)).run();
+      }
+      const trailingNodes: Record<string, unknown>[] = [];
+      if (st.keep_raw && st.raw_text.trim()) {
+        trailingNodes.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        trailingNodes.push({ type: "attachment", attrs: result.attachment });
+      }
+      if (trailingNodes.length > 0) {
+        editor.chain().insertContentAt(endPos(), trailingNodes).run();
+      }
+      return;
+    }
+
+    const nodes: Record<string, unknown>[] = [];
+    const effective = st?.cleaned_text?.trim() || raw;
+    const rawLines =
+      st && st.rule_id
+        ? st.paragraphs.length > 0
+          ? st.paragraphs
+          : effective
+            ? [effective]
+            : []
+        : effective
+          ? effective.split(/\n+/)
+          : [];
+    const paras = rawLines.map((l) => l.trim()).filter(Boolean);
+    for (const line of paras) {
+      nodes.push({ type: "paragraph", content: [{ type: "text", text: line }] });
+    }
+    const appendedText = paras.join("\n");
+    if (
+      st?.keep_raw &&
+      st.raw_text.trim() &&
+      st.raw_text.trim() !== appendedText &&
+      st.raw_text.trim() !== effective
+    ) {
+      nodes.push(buildRawBlockquote(st.raw_text.trim()));
+    }
+    if (result.attachment) {
+      nodes.push({ type: "attachment", attrs: result.attachment });
+    }
+    if (nodes.length > 0) {
+      editor.chain().insertContentAt(endPos(), nodes).run();
+    }
+    return;
+  }
+
+  const chain = !isMobile() || editor.isFocused ? editor.chain().focus() : editor.chain();
+
+  if (st && st.rule_id && st.items.length > 0) {
+    const appended = appendItemsToExistingTaskList(editor, st.items, true);
+    if (appended) {
+      const trailing: Record<string, unknown>[] = [];
+      if (st.keep_raw && st.raw_text.trim()) {
+        trailing.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        trailing.push({ type: "attachment", attrs: result.attachment });
+      }
+      if (trailing.length > 0) {
+        editor.chain().insertContentAt(editor.state.doc.content.size, trailing).run();
+      }
+    } else {
+      const nodes: Record<string, unknown>[] = [buildTaskListNode(st.items)];
+      if (st.keep_raw && st.raw_text.trim()) {
+        nodes.push(buildRawBlockquote(st.raw_text.trim()));
+      }
+      if (result.attachment) {
+        nodes.push({ type: "attachment", attrs: result.attachment });
+      }
+      chain.insertContent(nodes).run();
+    }
+    return;
+  }
+
+  const effective = st?.cleaned_text?.trim() || raw;
+  if (effective) {
+    const { $from } = editor.state.selection;
+    let textToInsert = effective;
+    if ($from.parent.isTextblock && $from.parentOffset > 0) {
+      const prevChar = $from.parent.textBetween(Math.max(0, $from.parentOffset - 1), $from.parentOffset);
+      if (prevChar && !/\s/.test(prevChar)) {
+        textToInsert = " " + effective;
+      }
+    }
+    chain.insertContent(textToInsert);
+  }
+
+  if (st?.keep_raw && st.raw_text.trim() && st.raw_text.trim() !== effective) {
+    chain.insertContent(buildRawBlockquote(st.raw_text.trim()));
+  }
+
+  if (result.attachment) {
+    chain.insertContent({ type: "attachment", attrs: result.attachment });
+  }
+
+  chain.run();
+}
+
 export const editorUndo = (e: Editor) => undo(e.state, e.view.dispatch);
 export const editorRedo = (e: Editor) => redo(e.state, e.view.dispatch);
+export const editorCanUndo = (e: Editor) => canUndo(e.state);
+export const editorCanRedo = (e: Editor) => canRedo(e.state);

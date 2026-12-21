@@ -1,20 +1,32 @@
 <script lang="ts">
-  import { CheckSquare, FileText, Laptop, Lock, LockOpen } from "@lucide/svelte";
-  import type { View } from "../lib/api";
+  import { onDestroy } from "svelte";
+  import { CheckSquare, FileText, Lock, LockOpen, Mic, Plus } from "@lucide/svelte";
+  import type { View, VoiceResult } from "../lib/api";
   import { t } from "../lib/i18n";
+  import {
+    startRecording,
+    voiceState,
+  } from "../lib/voice.svelte";
+  import VoiceHud from "./VoiceHud.svelte";
 
   let {
     view,
     openTasksCount = 0,
     vaultOpen = false,
-    onlineDevicesCount = 0,
+    showFab = true,
+    voiceActive = false,
     onselect,
+    onnew,
+    onvoice,
   }: {
     view: View;
     openTasksCount?: number;
     vaultOpen?: boolean;
-    onlineDevicesCount?: number;
+    showFab?: boolean;
+    voiceActive?: boolean;
     onselect: (v: View) => void;
+    onnew?: () => void;
+    onvoice?: (result: VoiceResult) => void | Promise<void>;
   } = $props();
 
   const isNotesActive = $derived(
@@ -22,79 +34,274 @@
   );
   const isTasksActive = $derived(view.kind === "tasks");
   const isVaultActive = $derived(view.kind === "vault");
-  const isDevicesActive = $derived(view.kind === "devices");
+  const inVault = $derived(view.kind === "vault");
   const taskBadge = $derived(openTasksCount > 99 ? "99+" : String(openTasksCount));
+
+  const voiceBusy = $derived(voiceState.status === "transcribing");
+  const isVoiceShown = $derived(
+    voiceActive || (voiceState.target === "list" && voiceState.status !== "idle"),
+  );
+
+  // Single FAB: short tap = onnew(), long press (~580ms with shrinking ring) = voice recording
+  const GRACE_MS = 80;
+  const HOLD_THRESHOLD_MS = 580;
+  let fabHolding = $state(false);
+  let ringShrinking = $state(false);
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+  let holdTimer: ReturnType<typeof setTimeout> | null = null;
+  let activePointerId: number | null = null;
+  let usedHoldVoice = false;
+  let suppressNextClick = false;
+
+  function clearHoldTimers() {
+    if (graceTimer !== null) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+    if (holdTimer !== null) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+    ringShrinking = false;
+  }
+
+  onDestroy(() => {
+    clearHoldTimers();
+  });
+
+  function onFabPointerDown(e: PointerEvent) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (voiceBusy || voiceState.status !== "idle") return;
+    activePointerId = e.pointerId;
+    usedHoldVoice = false;
+    suppressNextClick = false;
+    fabHolding = true;
+
+    const btn = e.currentTarget as HTMLElement | null;
+    try {
+      btn?.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore pointer capture failures
+    }
+
+    if (!onvoice) return;
+    clearHoldTimers();
+    graceTimer = setTimeout(() => {
+      graceTimer = null;
+      if (activePointerId !== e.pointerId) return;
+      ringShrinking = true;
+    }, GRACE_MS);
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      if (activePointerId !== e.pointerId) return;
+      usedHoldVoice = true;
+      suppressNextClick = true;
+      fabHolding = false;
+      ringShrinking = false;
+      try {
+        navigator.vibrate?.(20);
+      } catch {
+        // ignore vibration unsupported
+      }
+      void startRecording("list", inVault, (res) => onvoice?.(res), { from: "dialog" });
+    }, HOLD_THRESHOLD_MS);
+  }
+
+  function onFabPointerUp(e: PointerEvent) {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    clearHoldTimers();
+    activePointerId = null;
+
+    if (usedHoldVoice) {
+      usedHoldVoice = false;
+      fabHolding = false;
+      return;
+    }
+    fabHolding = false;
+  }
+
+  function onFabPointerCancel(e: PointerEvent) {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    clearHoldTimers();
+    activePointerId = null;
+
+    if (usedHoldVoice) {
+      usedHoldVoice = false;
+      fabHolding = false;
+      return;
+    }
+    fabHolding = false;
+  }
+
+  function onFabClick() {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return;
+    }
+    onnew?.();
+  }
 </script>
 
-<nav
-  class="grid shrink-0 grid-cols-4 border-t text-[11px]"
-  style="height: calc(56px + var(--safe-bottom)); padding-bottom: var(--safe-bottom); background: var(--bg-list); border-color: var(--border)"
-  aria-label={t("app.name")}
+<div
+  class="pointer-events-none fixed inset-x-4 z-30 flex items-center justify-center"
+  style="bottom: calc(16px + var(--safe-bottom));"
 >
-  <button
-    type="button"
-    class="flex min-w-0 flex-col items-center justify-center gap-0.5 px-1 transition-colors"
-    style={isNotesActive ? "color: var(--accent-strong); font-weight: 600;" : "color: var(--fg-dim);"}
-    aria-current={isNotesActive ? "page" : undefined}
-    onclick={() => onselect({ kind: "all" })}
-  >
-    <FileText size={20} strokeWidth={isNotesActive ? 2.2 : 1.85} />
-    <span class="max-w-full truncate">{t("nav.notes")}</span>
-  </button>
-
-  <button
-    type="button"
-    class="flex min-w-0 flex-col items-center justify-center gap-0.5 px-1 transition-colors"
-    style={isTasksActive ? "color: var(--accent-strong); font-weight: 600;" : "color: var(--fg-dim);"}
-    aria-current={isTasksActive ? "page" : undefined}
-    onclick={() => onselect({ kind: "tasks" })}
-  >
-    <span class="relative inline-flex items-center justify-center">
-      <CheckSquare size={20} strokeWidth={isTasksActive ? 2.2 : 1.85} />
-      {#if openTasksCount > 0}
-        <span
-          class="absolute -top-1.5 -right-3 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-semibold tabular-nums"
-          style="background: var(--accent); color: var(--accent-fg)"
+  {#if isVoiceShown}
+    <div class="pointer-events-auto flex w-full justify-center">
+      <VoiceHud narrow={true} />
+    </div>
+  {:else}
+    <div class="flex w-full items-center justify-between gap-3">
+      <nav
+        class="np-frost-pill pointer-events-auto flex items-center gap-1 rounded-full p-1.5"
+        aria-label={t("app.name")}
+      >
+        <button
+          type="button"
+          class="dock-btn"
+          class:active={isNotesActive}
+          aria-current={isNotesActive ? "page" : undefined}
+          onclick={() => onselect({ kind: "all" })}
         >
-          {taskBadge}
-        </span>
-      {/if}
-    </span>
-    <span class="max-w-full truncate">{t("sidebar.tasks")}</span>
-  </button>
+          <FileText size={18} strokeWidth={isNotesActive ? 2.2 : 1.9} />
+          <span class="text-[11.5px] leading-none font-medium">{t("nav.notes")}</span>
+        </button>
 
-  <button
-    type="button"
-    class="flex min-w-0 flex-col items-center justify-center gap-0.5 px-1 transition-colors"
-    style={isVaultActive ? "color: var(--accent-strong); font-weight: 600;" : "color: var(--fg-dim);"}
-    aria-current={isVaultActive ? "page" : undefined}
-    onclick={() => onselect({ kind: "vault" })}
-  >
-    {#if vaultOpen}
-      <LockOpen size={20} strokeWidth={isVaultActive ? 2.2 : 1.85} />
-    {:else}
-      <Lock size={20} strokeWidth={isVaultActive ? 2.2 : 1.85} />
-    {/if}
-    <span class="max-w-full truncate">{t("sidebar.vault")}</span>
-  </button>
+        <button
+          type="button"
+          class="dock-btn"
+          class:active={isTasksActive}
+          aria-current={isTasksActive ? "page" : undefined}
+          onclick={() => onselect({ kind: "tasks" })}
+        >
+          <span class="relative inline-flex items-center justify-center">
+            <CheckSquare size={18} strokeWidth={isTasksActive ? 2.2 : 1.9} />
+            {#if openTasksCount > 0}
+              <span
+                class="absolute -top-1.5 -right-3 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9.5px] leading-none font-semibold tabular-nums"
+                style="background: var(--accent); color: var(--accent-fg);"
+              >
+                {taskBadge}
+              </span>
+            {/if}
+          </span>
+          <span class="text-[11.5px] leading-none font-medium">{t("sidebar.tasks")}</span>
+        </button>
 
-  <button
-    type="button"
-    class="flex min-w-0 flex-col items-center justify-center gap-0.5 px-1 transition-colors"
-    style={isDevicesActive ? "color: var(--accent-strong); font-weight: 600;" : "color: var(--fg-dim);"}
-    aria-current={isDevicesActive ? "page" : undefined}
-    onclick={() => onselect({ kind: "devices" })}
-  >
-    <span class="relative inline-flex items-center justify-center">
-      <Laptop size={20} strokeWidth={isDevicesActive ? 2.2 : 1.85} />
-      {#if onlineDevicesCount > 0}
-        <span
-          class="absolute -top-0.5 -right-1.5 h-2 w-2 rounded-full"
-          style="background: var(--ok); box-shadow: 0 0 0 1.5px var(--bg-list);"
-          aria-hidden="true"
-        ></span>
+        <button
+          type="button"
+          class="dock-btn"
+          class:active={isVaultActive}
+          aria-current={isVaultActive ? "page" : undefined}
+          onclick={() => onselect({ kind: "vault" })}
+        >
+          {#if vaultOpen}
+            <LockOpen size={18} strokeWidth={isVaultActive ? 2.2 : 1.9} />
+          {:else}
+            <Lock size={18} strokeWidth={isVaultActive ? 2.2 : 1.9} />
+          {/if}
+          <span class="text-[11.5px] leading-none font-medium">{t("sidebar.vault")}</span>
+        </button>
+      </nav>
+
+      {#if showFab}
+        <div class="pointer-events-auto relative shrink-0">
+          <div class="hold-ring" class:shrinking={ringShrinking} aria-hidden="true"></div>
+          <button
+            type="button"
+            class="np-fab-btn relative"
+            class:holding={fabHolding}
+            disabled={voiceBusy}
+            aria-label={t("nav.newNote")}
+            title={t("nav.newNote")}
+            onpointerdown={onFabPointerDown}
+            onpointerup={onFabPointerUp}
+            onpointercancel={onFabPointerCancel}
+            oncontextmenu={(e) => e.preventDefault()}
+            onclick={onFabClick}
+          >
+            <Plus size={26} strokeWidth={2.4} />
+          </button>
+          {#if onvoice}
+            <span class="mic-corner-badge" aria-hidden="true">
+              <Mic size={11} strokeWidth={2.5} />
+            </span>
+          {/if}
+        </div>
       {/if}
-    </span>
-    <span class="max-w-full truncate">{t("sidebar.devices")}</span>
-  </button>
-</nav>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .dock-btn {
+    height: 44px;
+    padding: 0 15px;
+    border-radius: 9999px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    color: var(--fg-dim);
+    transition: background 0.14s ease, color 0.14s ease, transform 0.1s ease;
+    white-space: nowrap;
+    touch-action: manipulation;
+  }
+  .dock-btn:active {
+    transform: scale(0.95);
+  }
+  .dock-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+    font-weight: 600;
+  }
+  @media (max-width: 355px) {
+    .dock-btn {
+      padding: 0 11px;
+    }
+  }
+  .hold-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    border: 3px solid var(--accent);
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(1.68);
+  }
+  .hold-ring.shrinking {
+    animation: fabShrinkToEdge 500ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+  }
+  @keyframes fabShrinkToEdge {
+    0% {
+      transform: scale(1.68);
+      opacity: 0.28;
+      border-width: 2.5px;
+    }
+    70% {
+      opacity: 0.88;
+    }
+    100% {
+      transform: scale(1);
+      opacity: 1;
+      border-width: 4px;
+    }
+  }
+  .mic-corner-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-card);
+    color: var(--accent-strong);
+    border: 2px solid var(--bg-list);
+    box-shadow: 0 2px 6px rgba(15, 45, 45, 0.2);
+    pointer-events: none;
+  }
+</style>

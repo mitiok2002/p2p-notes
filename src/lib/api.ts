@@ -22,9 +22,17 @@ export type NoteRow = {
   thumb_key: string | null;
   thumb_mime: string | null;
   pdf_match: PdfMatch | null;
+  source: string;
 };
 
-export type Folder = { id: string; name: string; parent_id: string; created_at: number };
+export type Folder = {
+  id: string;
+  name: string;
+  parent_id: string;
+  created_at: number;
+  color?: string | null;
+  icon?: string | null;
+};
 
 export type TagCount = { tag: string; count: number };
 
@@ -80,8 +88,83 @@ export type AttachmentInfo = {
   mime: string;
 };
 
+export type VoiceModelInfo = {
+  id: string;
+  name: string;
+  description: string;
+  languages: string;
+  size_bytes: number;
+  disk_bytes: number;
+  recommended: boolean;
+  installed: boolean;
+  active: boolean;
+  downloading: boolean;
+};
+
+export type VoiceDownloadProgress = {
+  id: string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  phase: "downloading" | "verifying" | "extracting" | "done" | "error";
+  error: string | null;
+};
+
+export type RuleAction = "checklist" | "tasks" | "note";
+
+export type AppendMode = "always_new" | "append_matching" | "append_last";
+
+export type VoiceRule = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  builtin: boolean;
+  triggers: string[];
+  action: RuleAction;
+  append_mode: AppendMode;
+  default_title: string | null;
+  target_folder: string | null;
+  tags: string[];
+  keep_raw: boolean;
+};
+
+export type VoiceRulesConfig = {
+  version: number;
+  enabled: boolean;
+  clean_fillers: boolean;
+  keep_raw_transcript: boolean;
+  rules: VoiceRule[];
+};
+
+export type ParsedTaskItem = { text: string; due: string | null };
+
+export type VoiceRuleResult = {
+  rule_id: string | null;
+  rule_name: string | null;
+  action: RuleAction | null;
+  append_mode: AppendMode;
+  title: string | null;
+  paragraphs: string[];
+  items: ParsedTaskItem[];
+  target_folder: string | null;
+  tags: string[];
+  raw_text: string;
+  cleaned_text: string;
+  keep_raw: boolean;
+};
+
+export type VoiceResult = {
+  text: string;
+  duration_ms: number;
+  model_id: string;
+  attachment: AttachmentInfo | null;
+  structured?: VoiceRuleResult | null;
+};
+
+export type VoiceStartResult = { permission_prompted: boolean };
+
 export type VaultStatus = { exists: boolean; unlocked: boolean; autolock_secs: number };
 export type BioStatus = { available: boolean; enabled: boolean; kind: "touch_id" | "fingerprint" | "" };
+export type BgSyncStatus = { supported: boolean; enabled: boolean };
 export type PickedFile = { path: string; name: string; origin: string };
 export type BackupStats = { docs: number; vault_packets: number; blobs: number; bytes: number };
 export type ImportStats = { notes: number; secrets: number; skipped: number };
@@ -145,7 +228,25 @@ export const api = {
   deleteNote: (id: string) => invoke("delete_note", { id }),
   restoreNote: (id: string) => invoke("restore_note", { id }),
   purgeNote: (id: string) => invoke("purge_note", { id }),
-  createFolder: (name: string, parentId = "") => invoke<string>("create_folder", { name, parentId }),
+  createFolder: (name: string, parentId = "", color?: string | null, icon?: string | null) =>
+    invoke<string>("create_folder", {
+      name,
+      parentId,
+      color: color ?? null,
+      icon: icon ?? null,
+    }),
+  updateFolder: (
+    id: string,
+    patch: { name?: string; color?: string | null; icon?: string | null },
+  ) =>
+    invoke("update_folder", {
+      id,
+      name: patch.name,
+      color: patch.color === undefined ? undefined : patch.color,
+      clearColor: patch.color === null,
+      icon: patch.icon === undefined ? undefined : patch.icon,
+      clearIcon: patch.icon === null,
+    }),
   renameFolder: (id: string, name: string) => invoke("rename_folder", { id, name }),
   moveFolder: (id: string, parentId: string) => invoke("move_folder", { id, parentId }),
   deleteFolder: (id: string) => invoke("delete_folder", { id }),
@@ -186,6 +287,7 @@ export const api = {
   pdfTextPreview: (hash: string) => invoke<string | null>("pdf_text_preview", { hash }),
 
   devices: () => invoke<Device[]>("devices"),
+  syncNetworkChanged: () => invoke<void>("sync_network_changed"),
   renameDevice: (name: string) => invoke("rename_device", { name }),
   removeDevice: (id: string) => invoke("remove_device", { id }),
   inviteCode: () => invoke<string>("invite_code"),
@@ -227,6 +329,9 @@ export const api = {
   bioEnable: () => invoke("bio_enable"),
   bioUnlock: () => invoke("bio_unlock"),
   bioDisable: () => invoke("bio_disable"),
+  bgSyncStatus: () => invoke<BgSyncStatus>("bg_sync_status"),
+  setBgSync: (enabled: boolean, title: string, text: string) =>
+    invoke<void>("set_bg_sync", { enabled, title, text }),
   copySecret: (text: string) => invoke("copy_secret", { text }),
   pickFile: (kind: "backup" | "bitwarden") => withExternalUi(() => invoke<PickedFile | null>("pick_file", { kind })),
   deletePicked: (file: PickedFile) => invoke("delete_picked", { file }),
@@ -238,6 +343,28 @@ export const api = {
   setScreenProtected: (on: boolean) => invoke("set_screen_protected", { on }),
   checkForUpdate: () => invoke<UpdateInfo | null>("check_for_update"),
   installUpdate: () => withExternalUi(() => invoke<InstallUpdateResult>("install_update")),
+
+  voiceModels: () => invoke<VoiceModelInfo[]>("voice_models"),
+  voiceDownloadModel: (id: string) => invoke("voice_download_model", { id }),
+  voiceCancelDownload: (id: string) => invoke("voice_cancel_download", { id }),
+  voiceDeleteModel: (id: string) => invoke("voice_delete_model", { id }),
+  voiceSelectModel: (id: string) => invoke("voice_select_model", { id }),
+  voiceStart: (vault: boolean, autoStop: boolean) =>
+    withExternalUi(() => invoke<VoiceStartResult>("voice_start", { vault, autoStop })),
+  voiceStop: (saveAudio: boolean, vault: boolean, todayIso?: string) =>
+    invoke<VoiceResult>("voice_stop", { saveAudio, vault, todayIso: todayIso ?? null }),
+  voiceCancel: () => invoke("voice_cancel", {}),
+  voiceGetRules: () => invoke<VoiceRulesConfig>("voice_get_rules"),
+  voiceSaveRules: (config: VoiceRulesConfig) => invoke<VoiceRulesConfig>("voice_save_rules", { config }),
+  voiceResetRules: () => invoke<VoiceRulesConfig>("voice_reset_rules"),
+  voiceTestRules: (text: string, todayIso?: string) =>
+    invoke<VoiceRuleResult>("voice_test_rules", { text, todayIso: todayIso ?? null }),
+  setNoteSource: (id: string, source: string, vault = false) =>
+    invoke("set_note_source", { id, source, vault }),
+  setGlobalVoiceHotkey: (enabled: boolean, shortcut: string) =>
+    invoke("set_global_voice_hotkey", { enabled, shortcut }),
+  showVoiceHud: () => invoke("show_voice_hud"),
+  hideVoiceHud: () => invoke("hide_voice_hud"),
 };
 
 /** Note operations, for regular notes or for the vault. */
@@ -270,6 +397,43 @@ export const vaultOps: NoteOps = {
 
 export function onCoreEvent(cb: (e: CoreEvent) => void): Promise<UnlistenFn> {
   return listen<CoreEvent>("core-event", (e) => cb(e.payload));
+}
+
+export async function onVoiceLevel(cb: (level: number) => void): Promise<UnlistenFn> {
+  const onDom = (e: Event) => {
+    const detail = (e as CustomEvent<{ level?: number }>).detail;
+    cb(detail?.level ?? 0);
+  };
+  window.addEventListener("notes-voice-level", onDom);
+  try {
+    const unlistenTauri = await listen<{ level: number }>("voice-level", (e) => cb(e.payload?.level ?? 0));
+    return () => {
+      unlistenTauri();
+      window.removeEventListener("notes-voice-level", onDom);
+    };
+  } catch (err) {
+    window.removeEventListener("notes-voice-level", onDom);
+    throw err;
+  }
+}
+
+export async function onVoiceAutoStop(cb: () => void): Promise<UnlistenFn> {
+  const onDom = () => cb();
+  window.addEventListener("notes-voice-autostop", onDom);
+  try {
+    const unlistenTauri = await listen("voice-autostop", () => cb());
+    return () => {
+      unlistenTauri();
+      window.removeEventListener("notes-voice-autostop", onDom);
+    };
+  } catch (err) {
+    window.removeEventListener("notes-voice-autostop", onDom);
+    throw err;
+  }
+}
+
+export function onVoiceDownloadProgress(cb: (p: VoiceDownloadProgress) => void): Promise<UnlistenFn> {
+  return listen<VoiceDownloadProgress>("voice-download-progress", (e) => cb(e.payload));
 }
 
 export async function onUpdateProgress(cb: (p: UpdateProgress) => void): Promise<UnlistenFn> {

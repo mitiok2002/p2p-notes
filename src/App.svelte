@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { FileText, X } from "@lucide/svelte";
   import {
     api,
@@ -8,16 +9,29 @@
     externalUi,
     type AppInfo,
     type Folder,
+    type NoteChecklist,
     type NoteRow,
     type TagCount,
     type VaultStatus,
     type View,
+    type VoiceResult,
   } from "./lib/api";
-  import { notifyBlobReady } from "./lib/editor";
-  import { confirmState, settleConfirm } from "./lib/confirm.svelte";
+  import { notifyBlobReady, toast } from "./lib/editor";
+  import { confirmAction, confirmState, settleConfirm } from "./lib/confirm.svelte";
   import { t } from "./lib/i18n";
-  import { initPrefs } from "./lib/prefs";
+  import { initPrefs, prefs, setVoiceHotkeyGlobal } from "./lib/prefs";
   import { initUpdater, updater, dismissUpdateBanner } from "./lib/updater.svelte";
+  import {
+    cancelRecording,
+    closeVoiceModelDialog,
+    initVoice,
+    isHotkeyReleased,
+    matchesHotkey,
+    refreshVoiceModels,
+    startRecording,
+    stopRecording,
+    voiceState,
+  } from "./lib/voice.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import MobileTabBar from "./components/MobileTabBar.svelte";
   import NoteList from "./components/NoteList.svelte";
@@ -27,7 +41,10 @@
   import VaultGate from "./components/VaultGate.svelte";
   import VaultSettings from "./components/VaultSettings.svelte";
   import SettingsModal from "./components/SettingsModal.svelte";
+  import FolderSheet from "./components/FolderSheet.svelte";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
+  import VoiceHud from "./components/VoiceHud.svelte";
+  import VoiceModelDialog from "./components/VoiceModelDialog.svelte";
 
   initPrefs();
 
@@ -60,8 +77,126 @@
   let pairedDevicesCount = $state(0);
   let onlineDevicesCount = $state(0);
   let tasksTick = $state(0);
+  let tasksAddTrigger = $state(0);
+  let activeTasksNoteId = $state<string | null>(null);
   let openTasksCount = $state(0);
+  let trashCount = $state(0);
   let settingsOpen = $state(false);
+  let settingsSubView = $state<"main" | "devices">("main");
+  let folderSheetOpen = $state(false);
+  let editingFolder = $state<Folder | null>(null);
+  let folderInitialParent = $state("");
+  let pendingVoiceResult = $state<{ id: string; result: VoiceResult; mode: "new" | "append" } | null>(null);
+  let lastOpenedNoteId: string | null = null;
+  let lastOpenedVaultNoteId: string | null = null;
+  let hotkeyHoldActive = false;
+  let hotkeyHoldDownAt = 0;
+
+  type VoiceHudStatePayload = {
+    status: "idle" | "recording" | "transcribing" | "done" | "error";
+    elapsedMs?: number;
+    vault?: boolean;
+    mode?: "hold" | "tap";
+    message?: string;
+  };
+  let bgHudActive = $state(false);
+  let bgHudSessionId = 0;
+  let bgHudOutcome: "pending" | "saving" | "done" | "error" = "pending";
+  let bgHudHideTimer: ReturnType<typeof setTimeout> | undefined;
+  let bgHudTickTimer: ReturnType<typeof setInterval> | undefined;
+  let bgHudSettleTimer: ReturnType<typeof setTimeout> | undefined;
+  let bgHoldActive = false;
+  let bgHoldDownAt = 0;
+  let bgHoldReleasedBeforeReady = false;
+  let lastBgFeedback = "";
+  let lastHudState: VoiceHudStatePayload = { status: "idle" };
+  let prevVoiceStatus: typeof voiceState.status = "idle";
+
+  function emitVoiceHudState(payload: VoiceHudStatePayload) {
+    lastHudState = payload;
+    void emit("voice-hud-state", payload).catch(() => {});
+  }
+
+  function clearBgHudTimers() {
+    clearTimeout(bgHudHideTimer);
+    clearInterval(bgHudTickTimer);
+    clearTimeout(bgHudSettleTimer);
+    bgHudHideTimer = undefined;
+    bgHudTickTimer = undefined;
+    bgHudSettleTimer = undefined;
+  }
+
+  function finishBgHudImmediate() {
+    bgHudSessionId++;
+    bgHudActive = false;
+    bgHoldActive = false;
+    bgHoldReleasedBeforeReady = false;
+    bgHudOutcome = "pending";
+    clearBgHudTimers();
+    emitVoiceHudState({ status: "idle" });
+    void api.hideVoiceHud().catch(() => {});
+  }
+
+  function scheduleBgHudHide(delayMs: number, sid: number) {
+    clearTimeout(bgHudHideTimer);
+    bgHudHideTimer = setTimeout(() => {
+      if (sid !== bgHudSessionId) return;
+      bgHudActive = false;
+      bgHoldActive = false;
+      bgHoldReleasedBeforeReady = false;
+      bgHudOutcome = "pending";
+      clearBgHudTimers();
+      emitVoiceHudState({ status: "idle" });
+      void api.hideVoiceHud().catch(() => {});
+    }, delayMs);
+  }
+
+  function finishBgHudError(message: string, delayMs = 1800) {
+    const sid = bgHudSessionId;
+    bgHudOutcome = "error";
+    clearInterval(bgHudTickTimer);
+    bgHudTickTimer = undefined;
+    emitVoiceHudState({ status: "error", message });
+    scheduleBgHudHide(delayMs, sid);
+  }
+
+  $effect(() => {
+    const cur = voiceState.status;
+    if (bgHudActive) {
+      if (cur === "recording" && prevVoiceStatus !== "recording") {
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = setInterval(() => {
+          if (bgHudActive && voiceState.status === "recording") {
+            emitVoiceHudState({
+              status: "recording",
+              elapsedMs: voiceState.elapsedMs,
+              vault: voiceState.vault,
+              mode: prefs.voiceMode,
+            });
+          }
+        }, 200);
+      } else if (cur === "transcribing" && prevVoiceStatus !== "transcribing") {
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = undefined;
+        emitVoiceHudState({
+          status: "transcribing",
+          vault: voiceState.vault,
+          mode: prefs.voiceMode,
+        });
+      } else if (prevVoiceStatus === "transcribing" && cur === "idle") {
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = undefined;
+        const sid = bgHudSessionId;
+        clearTimeout(bgHudSettleTimer);
+        bgHudSettleTimer = setTimeout(() => {
+          if (bgHudActive && sid === bgHudSessionId && bgHudOutcome === "pending") {
+            finishBgHudError(lastBgFeedback || t("voice.noSpeechDetected"), 1800);
+          }
+        }, 60);
+      }
+    }
+    prevVoiceStatus = cur;
+  });
 
   // vault
   let vault = $state<VaultStatus | null>(null);
@@ -76,7 +211,10 @@
   const canGoBack = $derived(
     narrow &&
       Boolean(
-        confirmState.current ||
+        voiceState.status !== "idle" ||
+          voiceState.modelDialogOpen ||
+          confirmState.current ||
+          folderSheetOpen ||
           settingsOpen ||
           drawerOpen ||
           (pane === "editor" && selected !== null) ||
@@ -90,6 +228,8 @@
   let toastText = $state<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   let manualVaultLock = false;
+  let startupRetryCount = 0;
+  let startupRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const showError = (e: unknown) => {
     error = errorText(e);
@@ -100,6 +240,38 @@
   function dismissError() {
     clearTimeout(errorTimer);
     error = null;
+  }
+
+  function refreshAllStartup() {
+    refreshNotes();
+    refreshFolders();
+    refreshTags();
+    refreshVault();
+    refreshTasksCount();
+    refreshTrashCount();
+    refreshDevicesCount();
+    refreshVoiceModels();
+    api.info().then(
+      (i) => (info = i),
+      () => {},
+    );
+  }
+
+  function closeSettings() {
+    settingsOpen = false;
+    settingsSubView = "main";
+  }
+
+  function openCreateFolder(parentId = "") {
+    editingFolder = null;
+    folderInitialParent = parentId;
+    folderSheetOpen = true;
+  }
+
+  function openEditFolder(folder: Folder) {
+    editingFolder = folder;
+    folderInitialParent = folder.parent_id ?? "";
+    folderSheetOpen = true;
   }
 
   async function refreshNotes() {
@@ -119,7 +291,16 @@
           }
         }
       }
+      startupRetryCount = 0;
     } catch (e) {
+      if (errorText(e).includes("state not managed") && startupRetryCount < 5) {
+        startupRetryCount++;
+        clearTimeout(startupRetryTimer);
+        startupRetryTimer = setTimeout(() => {
+          refreshAllStartup();
+        }, 250);
+        return;
+      }
       showError(e);
     }
   }
@@ -128,7 +309,9 @@
     try {
       folders = await api.listFolders();
     } catch (e) {
-      showError(e);
+      if (!errorText(e).includes("state not managed") || startupRetryCount >= 5) {
+        showError(e);
+      }
     }
   }
 
@@ -146,6 +329,15 @@
       const openQuick = qt.filter((x) => !x.done).length;
       const openNote = nc.reduce((acc, l) => acc + l.items.filter((i) => !i.checked).length, 0);
       openTasksCount = openQuick + openNote;
+    } catch {
+      // ignore
+    }
+  }
+
+  async function refreshTrashCount() {
+    try {
+      const list = await api.listNotes(null, null, true, false, null);
+      trashCount = list.length;
     } catch {
       // ignore
     }
@@ -176,6 +368,7 @@
       refreshFolders();
       refreshTags();
       refreshTasksCount();
+      refreshTrashCount();
     }, 300);
   }
 
@@ -189,6 +382,7 @@
       refreshFolders();
       refreshTags();
       refreshTasksCount();
+      refreshTrashCount();
     }
   });
 
@@ -227,11 +421,16 @@
     try {
       vault = await api.vaultStatus();
     } catch (e) {
-      showError(e);
+      if (!errorText(e).includes("state not managed") || startupRetryCount >= 5) {
+        showError(e);
+      }
     }
   }
 
   function vaultLocked() {
+    if (voiceState.status !== "idle" && voiceState.vault) {
+      void cancelRecording();
+    }
     if (manualVaultLock) {
       manualVaultLock = false;
       view = { kind: "all" };
@@ -262,6 +461,7 @@
 
   onMount(() => {
     const stopUpdater = initUpdater();
+    const stopVoice = initVoice();
     narrow = narrowQuery.matches;
     medium = mediumQuery.matches;
     const onNarrowChange = (e: MediaQueryListEvent) => {
@@ -285,21 +485,107 @@
     };
     window.addEventListener("popstate", onPop);
     document.addEventListener("visibilitychange", onVisibility);
+    let lastNetPoke = 0;
+    const pokeNetwork = () => {
+      const now = Date.now();
+      if (now - lastNetPoke < 3_000) return;
+      lastNetPoke = now;
+      void api.syncNetworkChanged().catch(() => {});
+      refreshDevicesCount();
+    };
+    const onNetVisibility = () => {
+      if (document.visibilityState === "visible") pokeNetwork();
+    };
+    window.addEventListener("online", pokeNetwork);
+    window.addEventListener("notes-native-network-change", pokeNetwork);
+    document.addEventListener("visibilitychange", onNetVisibility);
+    api.bgSyncStatus().then((s) => {
+      if (s.supported && s.enabled) void api.setBgSync(true, t("app.name"), t("settings.bgSyncNotifText")).catch(() => {});
+    }).catch(() => {});
     const onToast = (e: Event) => {
-      toastText = (e as CustomEvent<string>).detail;
+      const msg = (e as CustomEvent<string>).detail;
+      if (bgHudActive) lastBgFeedback = msg;
+      toastText = msg;
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => (toastText = null), 3500);
     };
     window.addEventListener("notes-toast", onToast);
     const onErrorEvent = (e: Event) => {
-      showError((e as CustomEvent<unknown>).detail);
+      const detail = (e as CustomEvent<unknown>).detail;
+      if (bgHudActive) lastBgFeedback = errorText(detail);
+      showError(detail);
     };
     window.addEventListener("notes-error", onErrorEvent);
-    api.info().then((i) => (info = i), showError);
+
+    if (!narrow && prefs.voiceHotkeyGlobal) {
+      void api.setGlobalVoiceHotkey(true, prefs.voiceHotkey).catch((e) => {
+        setVoiceHotkeyGlobal(false);
+        const detail = errorText(e);
+        toast(detail ? `${t("settings.voiceHotkeyConflict")}: ${detail}` : t("settings.voiceHotkeyConflict"));
+      });
+    }
+
+    let cleanedGlobal = false;
+    const globalUnlisteners: UnlistenFn[] = [];
+    const registerGlobalListeners = async () => {
+      try {
+        const unHotkey = await listen<{ state: "pressed" | "released"; appFocused: boolean }>(
+          "global-voice-hotkey",
+          (e) => {
+            const p = e.payload;
+            if (!p) return;
+            if (p.appFocused) {
+              if (p.state === "pressed") handleFocusedVoiceHotkeyPress();
+              else handleFocusedVoiceHotkeyRelease();
+              return;
+            }
+            if (p.state === "pressed") {
+              handleBackgroundVoiceHotkeyPress();
+            } else {
+              handleBackgroundVoiceHotkeyRelease();
+            }
+          },
+        );
+        if (cleanedGlobal) unHotkey();
+        else globalUnlisteners.push(unHotkey);
+
+        const unAction = await listen<{ action: "stop" | "cancel" }>("voice-hud-action", (e) => {
+          const action = e.payload?.action;
+          if (action === "stop") {
+            if (voiceState.status === "recording") void stopRecording();
+          } else if (action === "cancel") {
+            void cancelRecording();
+            if (bgHudActive) finishBgHudImmediate();
+          }
+        });
+        if (cleanedGlobal) unAction();
+        else globalUnlisteners.push(unAction);
+
+        const unReady = await listen("voice-hud-ready", () => {
+          if (bgHudActive) {
+            emitVoiceHudState(lastHudState);
+          }
+        });
+        if (cleanedGlobal) unReady();
+        else globalUnlisteners.push(unReady);
+      } catch {
+        // plain-browser preview without Tauri event bridge
+      }
+    };
+    void registerGlobalListeners();
+    api.info().then(
+      (i) => (info = i),
+      (e) => {
+        if (!errorText(e).includes("state not managed") || startupRetryCount >= 5) {
+          showError(e);
+        }
+      },
+    );
     refreshVault();
     refreshFolders();
     refreshTags();
     refreshTasksCount();
+    refreshTrashCount();
     refreshDevicesCount();
     const devicesTimer = setInterval(refreshDevicesCount, 15_000);
     const un = onCoreEvent((e) => {
@@ -336,12 +622,20 @@
       }
     });
     return () => {
+      cleanedGlobal = true;
+      for (const f of globalUnlisteners) f();
+      clearBgHudTimers();
       stopUpdater();
+      stopVoice();
+      clearTimeout(startupRetryTimer);
       clearInterval(devicesTimer);
       narrowQuery.removeEventListener("change", onNarrowChange);
       mediumQuery.removeEventListener("change", onMediumChange);
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", pokeNetwork);
+      window.removeEventListener("notes-native-network-change", pokeNetwork);
+      document.removeEventListener("visibilitychange", onNetVisibility);
       window.removeEventListener("notes-toast", onToast);
       window.removeEventListener("notes-error", onErrorEvent);
       un.then((f) => f());
@@ -376,11 +670,24 @@
   }
 
   function openNote(id: string) {
+    if (view.kind === "vault") lastOpenedVaultNoteId = id;
+    else lastOpenedNoteId = id;
     selected = id;
     pane = "editor";
   }
 
   function handleMobileBack() {
+    if (voiceState.status === "recording") {
+      void cancelRecording();
+      return;
+    }
+    if (voiceState.status === "transcribing") {
+      return;
+    }
+    if (voiceState.modelDialogOpen) {
+      closeVoiceModelDialog();
+      return;
+    }
     const openPopover = document.querySelector("[popover]:popover-open");
     if (openPopover instanceof HTMLElement) {
       openPopover.hidePopover();
@@ -390,8 +697,16 @@
       settleConfirm(false);
       return;
     }
+    if (folderSheetOpen) {
+      folderSheetOpen = false;
+      return;
+    }
     if (settingsOpen) {
-      settingsOpen = false;
+      if (settingsSubView === "devices") {
+        settingsSubView = "main";
+        return;
+      }
+      closeSettings();
       return;
     }
     const openDialog = document.querySelector("dialog[open]");
@@ -469,6 +784,346 @@
     }
   }
 
+  async function findAppendTarget(
+    result: VoiceResult,
+    targetVault: boolean,
+  ): Promise<{ id: string; title: string } | null> {
+    const st = result.structured;
+    if (!st || !st.rule_id || st.append_mode === "always_new") return null;
+
+    if (targetVault) {
+      const vRows = (await api.vaultList(null, false).catch(() => [] as NoteRow[])).filter(
+        (n) => n.deleted_at == null,
+      );
+      if (st.append_mode === "append_last") {
+        const activeCur = selected && view.kind === "vault" ? vRows.find((n) => n.id === selected) : undefined;
+        const prev = lastOpenedVaultNoteId ? vRows.find((n) => n.id === lastOpenedVaultNoteId) : undefined;
+        const picked = activeCur ?? prev ?? vRows[0] ?? null;
+        return picked ? { id: picked.id, title: picked.title } : null;
+      }
+      if (st.append_mode === "append_matching") {
+        const titleLower = st.title?.trim().toLowerCase() || "";
+        const candidates = vRows
+          .filter((n) =>
+            titleLower
+              ? n.title.trim().toLowerCase() === titleLower
+              : st.tags.length > 0 && st.tags.every((tg) => (n.tags ?? []).includes(tg)),
+          )
+          .sort((a, b) => b.updated_at - a.updated_at);
+        const match = candidates[0] ?? null;
+        return match ? { id: match.id, title: match.title } : null;
+      }
+      return null;
+    }
+
+    const [allRows, checklists] = await Promise.all([
+      api.listNotes(null, null, false, true, null).catch(() => [] as NoteRow[]),
+      api.listNoteChecklists().catch(() => [] as NoteChecklist[]),
+    ]);
+    const activeRows = allRows.filter((n) => n.deleted_at == null);
+    const activeById = new Map<string, NoteRow>(activeRows.map((n) => [n.id, n]));
+    const checklistByNote = new Map<string, NoteChecklist>(checklists.map((c) => [c.note_id, c]));
+    const isUnfinishedChecklist = (noteId: string) => {
+      const cl = checklistByNote.get(noteId);
+      return Boolean(cl && (cl.items.length === 0 || cl.items.some((i) => !i.checked)));
+    };
+
+    if (st.append_mode === "append_last") {
+      const openCur = selected && view.kind !== "vault" ? activeById.get(selected) : undefined;
+      const prevOpen = lastOpenedNoteId ? activeById.get(lastOpenedNoteId) : undefined;
+      if (st.action === "checklist" || st.action === "tasks") {
+        if (openCur && checklistByNote.has(openCur.id)) {
+          return { id: openCur.id, title: openCur.title };
+        }
+        if (prevOpen && isUnfinishedChecklist(prevOpen.id)) {
+          return { id: prevOpen.id, title: prevOpen.title };
+        }
+        const sortedChecklists = [...checklists].sort((a, b) => b.updated_at - a.updated_at);
+        const unfinished = sortedChecklists.find(
+          (c) => activeById.has(c.note_id) && isUnfinishedChecklist(c.note_id),
+        );
+        if (unfinished) {
+          return { id: unfinished.note_id, title: unfinished.note_title || activeById.get(unfinished.note_id)!.title };
+        }
+        const recentChecklist = sortedChecklists.find((c) => activeById.has(c.note_id));
+        if (recentChecklist) {
+          return {
+            id: recentChecklist.note_id,
+            title: recentChecklist.note_title || activeById.get(recentChecklist.note_id)!.title,
+          };
+        }
+        const fallback = openCur ?? prevOpen ?? activeRows[0] ?? null;
+        return fallback ? { id: fallback.id, title: fallback.title } : null;
+      }
+      const fallback = openCur ?? prevOpen ?? activeRows[0] ?? null;
+      return fallback ? { id: fallback.id, title: fallback.title } : null;
+    }
+
+    if (st.append_mode === "append_matching") {
+      const titleLower = st.title?.trim().toLowerCase() || "";
+      const candidates = activeRows
+        .filter((n) =>
+          titleLower
+            ? n.title.trim().toLowerCase() === titleLower
+            : st.tags.length > 0 && st.tags.every((tg) => (n.tags ?? []).includes(tg)),
+        )
+        .sort((a, b) => b.updated_at - a.updated_at);
+      if (st.action === "checklist" || st.action === "tasks") {
+        const match = candidates.find((n) => {
+          const cl = checklistByNote.get(n.id);
+          return !cl || cl.items.length === 0 || cl.items.some((i) => !i.checked);
+        });
+        return match ? { id: match.id, title: match.title } : null;
+      }
+      const match = candidates[0] ?? null;
+      return match ? { id: match.id, title: match.title } : null;
+    }
+
+    return null;
+  }
+
+  async function createVoiceTask(result: VoiceResult) {
+    try {
+      const targetNoteId = activeTasksNoteId;
+      const items = result.structured?.items ?? [];
+      if (items.length > 0) {
+        for (const it of items) {
+          const text = it.text.trim();
+          if (!text) continue;
+          if (targetNoteId) await api.addNoteCheckItem(targetNoteId, text, it.due ?? null);
+          else await api.createQuickTask(text, it.due ?? null);
+        }
+        tasksTick++;
+        await refreshTasksCount();
+        toast(t("tasks.voiceTasksAdded", { n: items.length }));
+        return;
+      }
+      const text = (result.structured?.cleaned_text || result.text || "").trim();
+      if (!text) return;
+      if (targetNoteId) await api.addNoteCheckItem(targetNoteId, text, null);
+      else await api.createQuickTask(text, null);
+      tasksTick++;
+      await refreshTasksCount();
+      toast(t("tasks.voiceTaskAdded"));
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function emptyTrash() {
+    try {
+      const items = inVault
+        ? await api.vaultList(null, true)
+        : await api.listNotes(null, null, true, true, null);
+      if (items.length === 0) return;
+      const ok = await confirmAction({
+        title: t("list.emptyTrashTitle"),
+        message: t("list.emptyTrashConfirm", { n: items.length }),
+        confirmLabel: t("list.emptyTrashBtn"),
+        danger: true,
+      });
+      if (!ok) return;
+      const purgedIds = new Set(items.map((n) => n.id));
+      await Promise.all(
+        items.map((n) => (inVault ? api.vaultPurge(n.id) : api.purgeNote(n.id))),
+      );
+      if (selected && purgedIds.has(selected)) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+      toast(t("list.trashEmptied"));
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipePinNote(id: string, pinned: boolean) {
+    try {
+      await (inVault ? api.vaultPin(id, pinned) : api.pinNote(id, pinned));
+      await refreshNotes();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipeDeleteNote(id: string) {
+    try {
+      await (inVault ? api.vaultDelete(id) : api.deleteNote(id));
+      if (selected === id) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipeRestoreNote(id: string) {
+    try {
+      await (inVault ? api.vaultRestore(id) : api.restoreNote(id));
+      if (selected === id) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function swipePurgeNote(id: string) {
+    const ok = await confirmAction({
+      message: t("editor.purgeConfirm"),
+      confirmLabel: t("editor.purge"),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await (inVault ? api.vaultPurge(id) : api.purgeNote(id));
+      if (selected === id) {
+        selected = null;
+        if (narrow) pane = "list";
+      }
+      await refreshNotes();
+      refreshTags();
+      refreshTasksCount();
+      refreshTrashCount();
+    } catch (e) {
+      showError(e);
+    }
+  }
+
+  async function createVoiceNote(
+    result: VoiceResult,
+    targetVault: boolean,
+    opts?: { silentBackground?: boolean },
+  ): Promise<string | null> {
+    const silent = Boolean(opts?.silentBackground);
+    try {
+      editorReturnView = null;
+      if (targetVault && !vault?.unlocked) return null;
+
+      const appendTarget = await findAppendTarget(result, targetVault);
+      if (appendTarget) {
+        if (result.structured?.tags?.length) {
+          for (const tag of result.structured.tags) {
+            await api.addNoteTag(appendTarget.id, tag, targetVault).catch(() => {});
+          }
+          refreshTags();
+        }
+        const editorMounted =
+          (!narrow || pane === "editor") &&
+          view.kind !== "devices" &&
+          !gateShown &&
+          !(inVault && vaultSettings);
+        if (editorMounted && selected === appendTarget.id && targetVault === (view.kind === "vault")) {
+          window.dispatchEvent(
+            new CustomEvent("notes-voice-insert", {
+              detail: { noteId: appendTarget.id, result, mode: "append" },
+            }),
+          );
+          if (!silent) pane = "editor";
+        } else {
+          pendingVoiceResult = { id: appendTarget.id, result, mode: "append" };
+          if (targetVault) {
+            vaultTrash = false;
+            vaultSettings = false;
+          } else if (
+            view.kind === "trash" ||
+            view.kind === "devices" ||
+            view.kind === "tasks" ||
+            view.kind === "vault"
+          ) {
+            view = { kind: "all" };
+            vaultTrash = false;
+            vaultSettings = false;
+          }
+          select(appendTarget.id);
+        }
+        await refreshNotes();
+        refreshTasksCount();
+        const noteTitle = appendTarget.title || t("common.untitled");
+        const summary =
+          (result.structured?.items?.length ?? 0) > 0
+            ? t("voice.ruleAppendedItems", { n: result.structured!.items.length, title: noteTitle })
+            : t("voice.ruleAppendedNote", { title: noteTitle });
+        if (!silent) toast(summary);
+        return summary;
+      }
+
+      let id: string;
+      if (targetVault) {
+        vaultTrash = false;
+        vaultSettings = false;
+        id = await api.vaultCreateNote();
+      } else {
+        let folder = view.kind === "folder" ? view.id : "";
+        if (result.structured?.target_folder) {
+          const target = result.structured.target_folder.trim();
+          const targetLower = target.toLowerCase();
+          const matched = folders.find(
+            (f) => f.id === target || f.name.trim().toLowerCase() === targetLower,
+          );
+          if (matched) folder = matched.id;
+        }
+        if (
+          view.kind === "trash" ||
+          view.kind === "devices" ||
+          view.kind === "tasks" ||
+          view.kind === "vault"
+        ) {
+          view = { kind: "all" };
+          vaultTrash = false;
+          vaultSettings = false;
+        } else if (view.kind === "folder" && folder && folder !== view.id) {
+          view = { kind: "folder", id: folder };
+        }
+        id = await api.createNote(folder);
+      }
+
+      await api.setNoteSource(id, "voice", targetVault);
+      if (result.structured?.tags?.length) {
+        for (const tag of result.structured.tags) {
+          await api.addNoteTag(id, tag, targetVault).catch(() => {});
+        }
+        refreshTags();
+      }
+      pendingVoiceResult = { id, result, mode: "new" };
+      await refreshNotes();
+      refreshTasksCount();
+      select(id);
+      const summary = result.structured?.rule_name
+        ? result.structured.items.length > 0
+          ? t("voice.ruleAppliedItems", {
+              name: result.structured.rule_name,
+              n: result.structured.items.length,
+            })
+          : t("voice.ruleApplied", { name: result.structured.rule_name })
+        : result.structured?.title?.trim()
+          ? t("voice.hudSavedTitle", { title: result.structured.title.trim() })
+          : t("voice.hudSaved");
+      if (!silent && result.structured?.rule_name) {
+        toast(summary);
+      }
+      return summary;
+    } catch (e) {
+      if (silent) lastBgFeedback = errorText(e);
+      showError(e);
+      return null;
+    }
+  }
+
   /** Leaving a note that is still empty throws it away instead of cluttering the list. */
   async function leaveNote(id: string, isVault = view.kind === "vault") {
     // let in-flight edits reach the core before judging the note empty
@@ -504,6 +1159,10 @@
   }
 
   function openVaultSettings() {
+    if (narrow) {
+      vaultSettings = true;
+      return;
+    }
     const prev = selected;
     selected = null;
     if (prev) leaveNote(prev);
@@ -511,13 +1170,199 @@
     pane = "editor";
   }
 
+  function handleFocusedVoiceHotkeyPress() {
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      voiceState.capturingHotkey ||
+      (activeEl instanceof HTMLInputElement && activeEl.type === "password") ||
+      settingsOpen ||
+      confirmState.current ||
+      gateShown ||
+      voiceState.modelDialogOpen ||
+      document.querySelector("dialog[open]")
+    ) {
+      return;
+    }
+
+    if (voiceState.status === "recording") {
+      if (prefs.voiceMode === "tap") {
+        void stopRecording();
+      }
+      return;
+    }
+    if (voiceState.status !== "idle") return;
+
+    const isEditableEditor =
+      selected !== null &&
+      selectedRow?.deleted_at == null &&
+      !vaultTrash &&
+      !vaultSettings &&
+      (!narrow || pane === "editor") &&
+      view.kind !== "devices" &&
+      view.kind !== "tasks";
+
+    if (isEditableEditor) {
+      const targetNoteId = selected!;
+      const targetVault = inVault;
+      const onDone = (res: VoiceResult) => {
+        window.dispatchEvent(new CustomEvent("notes-voice-insert", { detail: { noteId: targetNoteId, result: res } }));
+      };
+      if (prefs.voiceMode === "hold") {
+        hotkeyHoldActive = true;
+        hotkeyHoldDownAt = Date.now();
+      }
+      void startRecording("editor", targetVault, onDone, { from: "hotkey" }).then((started) => {
+        if (!started) hotkeyHoldActive = false;
+      });
+    } else if (view.kind !== "trash" && !(inVault && vaultTrash)) {
+      const targetVault = inVault;
+      const onDone = async (res: VoiceResult) => {
+        await createVoiceNote(res, targetVault);
+      };
+      if (prefs.voiceMode === "hold") {
+        hotkeyHoldActive = true;
+        hotkeyHoldDownAt = Date.now();
+      }
+      void startRecording("list", targetVault, onDone, { from: "hotkey" }).then((started) => {
+        if (!started) hotkeyHoldActive = false;
+      });
+    }
+  }
+
+  function handleFocusedVoiceHotkeyRelease() {
+    if (!hotkeyHoldActive || prefs.voiceMode !== "hold") return;
+    hotkeyHoldActive = false;
+    const heldMs = Date.now() - hotkeyHoldDownAt;
+    if (voiceState.status !== "recording") {
+      if (heldMs < 250) void cancelRecording();
+      return;
+    }
+    if (heldMs < 250) {
+      void cancelRecording();
+      toast(t("voice.holdTooShort"));
+    } else {
+      void stopRecording();
+    }
+  }
+
+  function handleBackgroundVoiceHotkeyPress() {
+    if (voiceState.status === "recording") {
+      if (prefs.voiceMode === "tap") {
+        void stopRecording();
+      }
+      return;
+    }
+    if (voiceState.status !== "idle") return;
+
+    const sid = ++bgHudSessionId;
+    clearBgHudTimers();
+    bgHudActive = true;
+    bgHudOutcome = "pending";
+    lastBgFeedback = "";
+    bgHoldActive = prefs.voiceMode === "hold";
+    bgHoldDownAt = Date.now();
+    bgHoldReleasedBeforeReady = false;
+
+    void api.showVoiceHud().catch(() => {});
+    emitVoiceHudState({
+      status: "recording",
+      elapsedMs: 0,
+      vault: false,
+      mode: prefs.voiceMode,
+    });
+
+    const onDone = async (res: VoiceResult) => {
+      if (sid === bgHudSessionId) bgHudOutcome = "saving";
+      const summary = await createVoiceNote(res, false, { silentBackground: true });
+      if (sid !== bgHudSessionId) return;
+      if (summary !== null) {
+        bgHudOutcome = "done";
+        clearInterval(bgHudTickTimer);
+        bgHudTickTimer = undefined;
+        emitVoiceHudState({ status: "done", message: summary || t("voice.hudSaved") });
+        scheduleBgHudHide(1800, sid);
+      } else {
+        finishBgHudError(lastBgFeedback || t("voice.noSpeechDetected"), 1800);
+      }
+    };
+
+    void startRecording("list", false, onDone, { from: "hotkey" }).then((started) => {
+      if (sid !== bgHudSessionId) return;
+      if (!started) {
+        bgHoldActive = false;
+        if (bgHoldReleasedBeforeReady) {
+          finishBgHudImmediate();
+        } else {
+          finishBgHudError(lastBgFeedback || t("voice.noModelError"), 1800);
+        }
+        return;
+      }
+      if (bgHoldReleasedBeforeReady) {
+        bgHoldReleasedBeforeReady = false;
+        bgHoldActive = false;
+        if (Date.now() - bgHoldDownAt < 250) {
+          void cancelRecording();
+          finishBgHudError(t("voice.holdTooShort"), 1200);
+        } else {
+          void stopRecording();
+        }
+      }
+    });
+  }
+
+  function handleBackgroundVoiceHotkeyRelease() {
+    if (!bgHoldActive || prefs.voiceMode !== "hold") return;
+    bgHoldActive = false;
+    const heldMs = Date.now() - bgHoldDownAt;
+    if (voiceState.status !== "recording") {
+      bgHoldReleasedBeforeReady = true;
+      if (heldMs < 250) void cancelRecording();
+      return;
+    }
+    if (heldMs < 250) {
+      void cancelRecording();
+      finishBgHudError(t("voice.holdTooShort"), 1200);
+    } else {
+      void stopRecording();
+    }
+  }
+
   function handleGlobalKeydown(e: KeyboardEvent) {
     onActivity();
+    if (e.key === "Escape" && voiceState.status === "recording") {
+      e.preventDefault();
+      void cancelRecording();
+      if (bgHudActive) finishBgHudImmediate();
+      return;
+    }
     if (e.key === "Escape" && (narrow || medium) && drawerOpen && !document.querySelector("dialog[open]")) {
       e.preventDefault();
       drawerOpen = false;
       return;
     }
+
+    const activeEl = document.activeElement as HTMLElement | null;
+    const inPasswordOrDialog =
+      (activeEl instanceof HTMLInputElement && activeEl.type === "password") ||
+      Boolean(activeEl?.closest("dialog[open]"));
+
+    if (
+      !prefs.voiceHotkeyGlobal &&
+      !voiceState.capturingHotkey &&
+      !inPasswordOrDialog &&
+      !settingsOpen &&
+      !confirmState.current &&
+      !gateShown &&
+      !voiceState.modelDialogOpen &&
+      !document.querySelector("dialog[open]") &&
+      matchesHotkey(e, prefs.voiceHotkey)
+    ) {
+      e.preventDefault();
+      if (e.repeat) return;
+      handleFocusedVoiceHotkeyPress();
+      return;
+    }
+
     if (
       (e.metaKey || e.ctrlKey) &&
       !e.altKey &&
@@ -530,6 +1375,13 @@
       e.preventDefault();
       newNote();
     }
+  }
+
+  function handleGlobalKeyup(e: KeyboardEvent) {
+    if (prefs.voiceHotkeyGlobal) return;
+    if (!hotkeyHoldActive || prefs.voiceMode !== "hold") return;
+    if (!isHotkeyReleased(e, prefs.voiceHotkey)) return;
+    handleFocusedVoiceHotkeyRelease();
   }
 
   const selectedRow = $derived(notes.find((n) => n.id === selected) ?? null);
@@ -570,6 +1422,7 @@
         {folders}
         {tags}
         {openTasksCount}
+        {trashCount}
         {pairedDevicesCount}
         {onlineDevicesCount}
         {view}
@@ -580,11 +1433,14 @@
         onselect={selectView}
         onselectTag={selectTag}
         onopenSettings={() => (settingsOpen = true)}
+        oncreateFolder={openCreateFolder}
+        oneditFolder={openEditFolder}
         onerror={showError}
         onchanged={() => {
           refreshFolders();
           refreshNotes();
           refreshTags();
+          refreshTrashCount();
         }}
       />
     {/if}
@@ -596,6 +1452,8 @@
           showDrawerToggle={narrow || medium}
           pane={pane === "editor" ? "editor" : "list"}
           tick={tasksTick}
+          addTrigger={tasksAddTrigger}
+          onactiveNoteChange={(nid) => (activeTasksNoteId = nid)}
           hasUpdate={Boolean(updater.available)}
           onopenSettings={() => (settingsOpen = true)}
           onbackToSidebar={() => (drawerOpen = true)}
@@ -652,16 +1510,25 @@
             select(id);
           }}
           onnew={newNote}
+          onvoice={async (res) => {
+            await createVoiceNote(res, inVault);
+          }}
           onback={() => (drawerOpen = true)}
           onopenDrawer={() => (drawerOpen = true)}
           onopenSettings={() => (settingsOpen = true)}
           onselectTag={selectTag}
+          onselectFolder={(folderId) => selectView(folderId ? { kind: "folder", id: folderId } : { kind: "all" })}
           onclearTag={() => (activeTag = null)}
+          onemptyTrash={emptyTrash}
+          onpin={swipePinNote}
+          ondelete={swipeDeleteNote}
+          onrestore={swipeRestoreNote}
+          onpurge={swipePurgeNote}
         />
       {/if}
 
       {#if !narrow || pane === "editor" || view.kind === "devices" || gateShown}
-        <main class="flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
+        <main class="relative flex min-w-0 flex-1 flex-col" style="background: var(--bg)">
           {#if view.kind === "devices"}
             <Devices
               {info}
@@ -677,7 +1544,9 @@
               status={vault}
               {narrow}
               showDrawerToggle={medium}
+              hasUpdate={Boolean(updater.available)}
               onopenDrawer={() => (drawerOpen = true)}
+              onopenSettings={() => (settingsOpen = true)}
               onback={back}
               hold={(on) => (gateHold = on)}
               onopened={async () => {
@@ -687,7 +1556,7 @@
                 }
               }}
             />
-          {:else if inVault && vaultSettings && vault}
+          {:else if !narrow && inVault && vaultSettings && vault}
             <VaultSettings status={vault} {narrow} onback={back} onchanged={() => (refreshVault(), refreshNotes())} />
           {:else if selected}
             {#key selected}
@@ -700,14 +1569,19 @@
                 {remote}
                 vault={inVault}
                 vaultStatus={vault}
+                pendingVoice={pendingVoiceResult?.id === selected ? pendingVoiceResult.result : null}
+                pendingVoiceMode={pendingVoiceResult?.id === selected ? pendingVoiceResult.mode : "new"}
+                onconsumePendingVoice={() => (pendingVoiceResult = null)}
                 onback={back}
                 onerror={showError}
                 onchanged={() => {
                   refreshNotes();
                   refreshTags();
                   refreshTasksCount();
+                  refreshTrashCount();
                 }}
                 onopenSettings={() => (settingsOpen = true)}
+                oncreateFolder={() => openCreateFolder("")}
                 onopenVault={() => selectView({ kind: "vault" })}
                 onremoved={() => {
                   if (editorReturnView) {
@@ -719,6 +1593,7 @@
                   refreshNotes();
                   refreshTags();
                   refreshTasksCount();
+                  refreshTrashCount();
                 }}
               />
             {/key}
@@ -743,6 +1618,12 @@
               {t("app.emptyPrompt")}
             </div>
           {/if}
+
+          {#if !narrow && voiceState.target === "list" && voiceState.status !== "idle"}
+            <div class="pointer-events-auto absolute bottom-5 left-1/2 z-30 -translate-x-1/2">
+              <VoiceHud narrow={false} />
+            </div>
+          {/if}
         </main>
       {/if}
     {/if}
@@ -753,8 +1634,17 @@
       {view}
       {openTasksCount}
       vaultOpen={vault?.unlocked ?? false}
-      {onlineDevicesCount}
+      showFab={!gateShown && view.kind !== "trash" && !(inVault && vaultTrash)}
+      voiceActive={voiceState.target === "list" && voiceState.status !== "idle"}
       onselect={selectView}
+      onnew={() => {
+        if (view.kind === "tasks") tasksAddTrigger++;
+        else newNote();
+      }}
+      onvoice={async (res) => {
+        if (view.kind === "tasks") return createVoiceTask(res);
+        await createVoiceNote(res, inVault);
+      }}
     />
   {/if}
 </div>
@@ -778,6 +1668,7 @@
         {folders}
         {tags}
         {openTasksCount}
+        {trashCount}
         {pairedDevicesCount}
         {onlineDevicesCount}
         {view}
@@ -798,12 +1689,21 @@
           drawerOpen = false;
           settingsOpen = true;
         }}
+        oncreateFolder={(parentId) => {
+          drawerOpen = false;
+          openCreateFolder(parentId);
+        }}
+        oneditFolder={(folder) => {
+          drawerOpen = false;
+          openEditFolder(folder);
+        }}
         oncloseDrawer={() => (drawerOpen = false)}
         onerror={showError}
         onchanged={() => {
           refreshFolders();
           refreshNotes();
           refreshTags();
+          refreshTrashCount();
         }}
       />
     </div>
@@ -811,17 +1711,54 @@
 {/if}
 
 {#if settingsOpen}
-  <SettingsModal appVersion={info?.version} {narrow} onclose={() => (settingsOpen = false)} />
+  <SettingsModal
+    appVersion={info?.version}
+    {narrow}
+    {folders}
+    {info}
+    {devicesTick}
+    {onlineDevicesCount}
+    {pairedDevicesCount}
+    subView={settingsSubView}
+    onsubViewChange={(v) => (settingsSubView = v)}
+    onerror={showError}
+    onclose={closeSettings}
+  />
 {/if}
 
+{#if narrow && inVault && vaultSettings && vault?.unlocked}
+  <VaultSettings
+    status={vault}
+    narrow={true}
+    onback={() => (vaultSettings = false)}
+    onchanged={() => (refreshVault(), refreshNotes())}
+  />
+{/if}
+
+<FolderSheet
+  open={folderSheetOpen}
+  {narrow}
+  {folders}
+  editing={editingFolder}
+  initialParentId={folderInitialParent}
+  onclose={() => (folderSheetOpen = false)}
+  onsaved={() => {
+    folderSheetOpen = false;
+    refreshFolders();
+    refreshNotes();
+  }}
+  onerror={showError}
+/>
+
 <ConfirmDialog />
+<VoiceModelDialog />
 
 {#if updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
     class="fixed z-40 flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-sm shadow-lg {narrow
       ? 'inset-x-3'
       : 'right-4 max-w-sm'}"
-    style="bottom: calc(0.75rem + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
+    style="bottom: calc(0.75rem + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); border-color: var(--border); color: var(--fg)"
     role="status"
   >
     <span class="h-2 w-2 shrink-0 rounded-full" style="background: var(--accent)" aria-hidden="true"></span>
@@ -853,20 +1790,20 @@
   {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
     class="fixed left-1/2 z-50 max-w-[90vw] -translate-x-1/2 rounded-lg border px-4 py-2 text-sm shadow-lg"
-    style="bottom: calc({hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
+    style="bottom: calc({hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--bg-elevated); color: var(--fg); border-color: var(--border)"
     role="status"
   >
     {toastText}
   </div>
 {/if}
 
-<svelte:window onkeydown={handleGlobalKeydown} onpointerdown={onActivity} />
+<svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} onpointerdown={onActivity} />
 
 {#if error}
   {@const hasNarrowBanner = narrow && updater.available && !updater.dismissedBanner && !settingsOpen}
   <div
     class="fixed left-1/2 z-50 flex max-w-[90vw] -translate-x-1/2 items-center gap-2 rounded-lg px-4 py-2 text-sm shadow-lg"
-    style="bottom: calc({toastText && hasNarrowBanner ? '7.5rem' : toastText || hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '3.5rem' : '0px'} + var(--safe-bottom)); background: var(--danger-solid); color: var(--danger-fg)"
+    style="bottom: calc({toastText && hasNarrowBanner ? '7.5rem' : toastText || hasNarrowBanner ? '4.25rem' : '1rem'} + {showBottomNav ? '5rem' : '0px'} + var(--safe-bottom)); background: var(--danger-solid); color: var(--danger-fg)"
     role="alert"
   >
     <span class="min-w-0 flex-1">{error}</span>

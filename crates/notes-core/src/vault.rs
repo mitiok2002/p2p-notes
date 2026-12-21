@@ -254,6 +254,7 @@ impl OpenVault {
             updated_at: i("updated_at").unwrap_or(0).max(local_updated),
             pinned: matches!(m.get("pinned"), Some(LoroValue::Bool(true))),
             deleted_at: i("deleted_at"),
+            source: c.source,
             has_attachments: !c.attachments.is_empty(),
             has_pdf,
             tags: tag_set.into_iter().collect(),
@@ -619,6 +620,10 @@ impl Core {
         self.set_vault_meta(note_id, "pinned", pinned.into())
     }
 
+    pub fn vault_set_note_source(&self, id: &str, source: &str) -> Result<()> {
+        self.set_vault_meta(id, "source", source.into())
+    }
+
     pub fn vault_delete(&self, note_id: &str) -> Result<()> {
         self.set_vault_meta(note_id, "deleted_at", now_ms().into())
     }
@@ -706,6 +711,11 @@ impl Core {
                 meta_map.insert("updated_at", ua)?;
             }
             meta_map.insert("pinned", pinned)?;
+            if let Some(ValueOrContainer::Value(LoroValue::String(s))) =
+                src_doc.get_map("meta").get("source")
+            {
+                meta_map.insert("source", s.as_str())?;
+            }
             if !explicit_tags.is_empty() {
                 let tm = meta_map.ensure_mergeable_map("tags")?;
                 for t in &explicit_tags {

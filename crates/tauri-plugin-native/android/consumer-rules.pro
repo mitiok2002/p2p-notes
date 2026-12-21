@@ -1,1 +1,3 @@
+-keepattributes *Annotation*
 -keep class com.mitiok2002.notesp2p.nativebridge.** { *; }
+-keep class ai.onnxruntime.** { *; }

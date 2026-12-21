@@ -1,5 +1,7 @@
 package com.mitiok2002.notesp2p
 
+import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
@@ -16,6 +18,13 @@ class MainActivity : TauriActivity() {
   private var activeWebView: WebView? = null
   private var lastTopDp: Int = 0
   private var lastBottomDp: Int = 0
+  private var lastImeDp: Int = 0
+  private val multicastLock: WifiManager.MulticastLock? by lazy {
+    val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    wifi?.createMulticastLock("notes-p2p-mdns")?.apply {
+      setReferenceCounted(false)
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -39,12 +48,21 @@ class MainActivity : TauriActivity() {
       }
       ViewCompat.requestApplyInsets(contentView)
     }
-    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp) }, 300)
-    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp) }, 1000)
+    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp) }, 300)
+    webView.postDelayed({ applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp) }, 1000)
   }
 
   override fun onResume() {
     super.onResume()
+    try {
+      multicastLock?.let { lock ->
+        if (!lock.isHeld) {
+          lock.acquire()
+        }
+      }
+    } catch (_: Throwable) {
+      // Some devices or restricted profiles deny multicast lock changes.
+    }
     activeWebView?.let { webView ->
       findViewById<View>(android.R.id.content)?.let { contentView ->
         ViewCompat.getRootWindowInsets(contentView)?.let { rootInsets ->
@@ -52,7 +70,29 @@ class MainActivity : TauriActivity() {
         }
         ViewCompat.requestApplyInsets(contentView)
       }
-      applyInsets(webView, lastTopDp, lastBottomDp)
+      applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp)
+    }
+  }
+
+  override fun onPause() {
+    releaseMulticastLock()
+    super.onPause()
+  }
+
+  override fun onDestroy() {
+    releaseMulticastLock()
+    super.onDestroy()
+  }
+
+  private fun releaseMulticastLock() {
+    try {
+      multicastLock?.let { lock ->
+        if (lock.isHeld) {
+          lock.release()
+        }
+      }
+    } catch (_: Throwable) {
+      // Ignore release failures when the lock is already invalid or released.
     }
   }
 
@@ -64,15 +104,19 @@ class MainActivity : TauriActivity() {
     val bottomInsets = windowInsets.getInsets(
       WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
     )
+    val imeInsets = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
     lastTopDp = round(topInsets.top / density).toInt()
     lastBottomDp = round(bottomInsets.bottom / density).toInt()
-    applyInsets(webView, lastTopDp, lastBottomDp)
+    lastImeDp = round(imeInsets.bottom / density).toInt()
+    applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp)
   }
 
-  private fun applyInsets(webView: WebView, topDp: Int, bottomDp: Int) {
+  private fun applyInsets(webView: WebView, topDp: Int, bottomDp: Int, imeDp: Int) {
     webView.evaluateJavascript(
       "document.documentElement.style.setProperty('--native-inset-top', '${topDp}px');" +
-        "document.documentElement.style.setProperty('--native-inset-bottom', '${bottomDp}px');",
+        "document.documentElement.style.setProperty('--native-inset-bottom', '${bottomDp}px');" +
+        "document.documentElement.style.setProperty('--native-ime-bottom', '${imeDp}px');" +
+        "window.dispatchEvent(new CustomEvent('notes-ime-change', { detail: { height: ${imeDp} } }));",
       null
     )
   }

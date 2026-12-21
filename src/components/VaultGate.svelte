@@ -11,6 +11,7 @@
     Menu,
     Printer,
     QrCode,
+    Settings,
     ShieldCheck,
   } from "@lucide/svelte";
   import { api, errorText, passwordScore, type BioStatus, type PickedFile, type VaultStatus } from "../lib/api";
@@ -22,7 +23,9 @@
     status,
     narrow,
     showDrawerToggle = false,
+    hasUpdate = false,
     onopenDrawer,
+    onopenSettings,
     onback: _onback,
     onopened,
     hold,
@@ -30,7 +33,9 @@
     status: VaultStatus;
     narrow: boolean;
     showDrawerToggle?: boolean;
+    hasUpdate?: boolean;
     onopenDrawer?: () => void;
+    onopenSettings?: () => void;
     onback: () => void;
     onopened: () => void;
     /** Keeps this screen up while the recovery words are shown (the vault is already open). */
@@ -56,6 +61,8 @@
   let bio = $state<BioStatus | null>(null);
   let backupFile = $state<PickedFile | null>(null);
   let unlockInput = $state<HTMLInputElement | null>(null);
+  let scrollEl = $state<HTMLDivElement | null>(null);
+  let scrolled = $state(false);
 
   const isAndroid = /android/i.test(navigator.userAgent);
 
@@ -288,37 +295,91 @@
     });
 </script>
 
-<div class="safe-top flex h-full min-h-0 flex-col">
-  <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
-    {#if narrow && (mode === "recover" || mode === "restore")}
-      <button
-        type="button"
-        class="btn"
-        onclick={() => switchMode(mode === "recover" ? "unlock" : null)}
-        title={t("common.back")}
-        aria-label={t("common.back")}
-      >
-        <ChevronLeft size={20} />
-      </button>
-    {:else if showDrawerToggle}
-      <button
-        type="button"
-        class="btn"
-        aria-label={t("nav.folders")}
-        title={t("nav.folders")}
-        onclick={() => onopenDrawer?.()}
-      >
-        <Menu size={18} />
-      </button>
-    {/if}
-    <h1 class="text-base font-semibold">{t("vault.title")}</h1>
-  </header>
-
-  <div class="min-h-0 flex-1 overflow-y-auto">
+<div class="relative flex h-full min-h-0 flex-col {narrow ? '' : 'safe-top'}" style={narrow ? "background: var(--bg-list);" : undefined}>
+  {#if narrow}
+    <!-- Sticky Top Bar: back (recover/restore) + collapsing title + Settings circle -->
     <div
-      class="mx-auto flex max-w-md flex-col gap-4 px-5 pt-8 text-sm"
-      style="padding-bottom: calc(1.25rem + var(--safe-bottom))"
+      class="absolute inset-x-0 top-0 z-20 px-4 pb-2 transition-all duration-200"
+      class:np-sticky-blur={scrolled}
+      style="padding-top: calc(var(--safe-top) + 6px); background: {scrolled ? 'var(--np-blur-grad)' : 'transparent'};"
     >
+      <div class="flex h-11 items-center justify-between gap-2">
+        <div class="flex min-w-0 items-center gap-2">
+          {#if mode === "recover" || mode === "restore"}
+            <button
+              type="button"
+              class="np-circle-btn"
+              onclick={() => switchMode(mode === "recover" ? "unlock" : null)}
+              title={t("common.back")}
+              aria-label={t("common.back")}
+            >
+              <ChevronLeft size={19} />
+            </button>
+          {/if}
+          <h2
+            class="truncate text-lg font-bold tracking-tight transition-all duration-200 {scrolled
+              ? 'translate-y-0 opacity-100'
+              : 'pointer-events-none translate-y-1 opacity-0'}"
+          >
+            {t("vault.title")}
+          </h2>
+        </div>
+
+        {#if onopenSettings}
+          <button
+            type="button"
+            class="np-circle-btn relative"
+            aria-label={t("sidebar.settings")}
+            title={t("sidebar.settings")}
+            onclick={onopenSettings}
+          >
+            <Settings size={18} />
+            {#if hasUpdate}
+              <span class="update-dot" aria-hidden="true"></span>
+            {/if}
+          </button>
+        {/if}
+      </div>
+    </div>
+  {:else}
+    <header class="flex h-12 shrink-0 items-center gap-2 border-b px-3" style="border-color: var(--border)">
+      {#if showDrawerToggle}
+        <button
+          type="button"
+          class="btn"
+          aria-label={t("nav.folders")}
+          title={t("nav.folders")}
+          onclick={() => onopenDrawer?.()}
+        >
+          <Menu size={18} />
+        </button>
+      {/if}
+      <h1 class="text-base font-semibold">{t("vault.title")}</h1>
+    </header>
+  {/if}
+
+  <div
+    bind:this={scrollEl}
+    class="min-h-0 flex-1 overflow-y-auto {narrow ? 'no-scrollbar' : ''}"
+    onscroll={() => {
+      if (narrow) scrolled = (scrollEl?.scrollTop ?? 0) > 36;
+    }}
+  >
+    <div
+      class="mx-auto flex max-w-md flex-col gap-4 {narrow ? 'px-4' : 'px-5 pt-8'} text-sm"
+      style={narrow
+        ? "padding-top: calc(var(--safe-top) + 58px); padding-bottom: calc(6.5rem + var(--safe-bottom));"
+        : "padding-bottom: calc(1.25rem + var(--safe-bottom))"}
+    >
+      {#if narrow}
+        <div class="mb-1 px-0.5">
+          <h1 class="text-[32px] leading-tight font-bold tracking-tight">{t("vault.title")}</h1>
+        </div>
+      {/if}
+      <div
+        class={narrow ? "flex flex-col gap-4 rounded-[24px] p-6" : "flex flex-col gap-4"}
+        style={narrow ? "background: var(--bg-card); box-shadow: var(--np-btn-shadow);" : undefined}
+      >
       {#if mode === "create"}
         <div class="flex flex-col items-center gap-2 text-center">
           <ShieldCheck size={40} style="color: var(--accent-strong)" />
@@ -610,6 +671,7 @@
         </div>
       {/if}
       {#if error}<p style="color: var(--danger)" role="alert">{error}</p>{/if}
+      </div>
     </div>
   </div>
 </div>
@@ -629,6 +691,15 @@
     padding: 5px;
     border-radius: 6px;
     color: var(--fg-dim);
+  }
+  .update-dot {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--accent);
   }
   .pw-toggle {
     position: absolute;

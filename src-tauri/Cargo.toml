@@ -15,24 +15,30 @@ tauri-build = { version = "2", features = [] }
 anyhow = "1"
 base64 = "0.22"
 notes-core = { path = "../crates/notes-core" }
+notes-ai = { path = "../crates/notes-ai" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
 tauri-plugin-native = { path = "../crates/tauri-plugin-native" }
 zeroize = "1"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+cpal = "0.15"
 tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+tracing-android = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSError"] }
-objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }
+objc2-app-kit = { version = "0.3", features = ["NSPasteboard", "NSWindow"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAError", "block2"] }

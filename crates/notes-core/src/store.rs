@@ -37,6 +37,7 @@ pub struct NoteRow {
     pub updated_at: i64,
     pub pinned: bool,
     pub deleted_at: Option<i64>,
+    pub source: String,
     pub has_attachments: bool,
     pub has_pdf: bool,
     pub tags: Vec<String>,
@@ -79,7 +80,8 @@ CREATE TABLE IF NOT EXISTS notes (
     updated_at INTEGER NOT NULL DEFAULT 0,
     pinned INTEGER NOT NULL DEFAULT 0,
     deleted_at INTEGER,
-    is_checklist INTEGER NOT NULL DEFAULT 0
+    is_checklist INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT ''
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
     id UNINDEXED, title, body, pdf_text, tokenize = 'unicode61 remove_diacritics 2'
@@ -180,6 +182,16 @@ impl Store {
         if !self.has_column("notes", "is_checklist")? {
             self.conn
                 .execute("ALTER TABLE notes ADD COLUMN is_checklist INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        if !self.has_column("notes", "source")? {
+            if let Err(err) = self
+                .conn
+                .execute("ALTER TABLE notes ADD COLUMN source TEXT NOT NULL DEFAULT ''", [])
+            {
+                if !err.to_string().to_ascii_lowercase().contains("duplicate column") {
+                    return Err(err.into());
+                }
+            }
         }
         if !self.has_column("notes_fts", "pdf_text")? {
             self.conn.execute_batch(
@@ -445,15 +457,16 @@ impl Store {
         title: &str,
         snippet: &str,
         body: &str,
+        source: &str,
         attachments: &[AttachmentRow],
         inline_tags: &[String],
         checklist: &[ExtractedCheckItem],
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO notes(id, title, snippet, body) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET title = excluded.title, snippet = excluded.snippet, body = excluded.body",
-            params![id, title, snippet, body],
+            "INSERT INTO notes(id, title, snippet, body, source) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, snippet = excluded.snippet, body = excluded.body, source = excluded.source",
+            params![id, title, snippet, body, source],
         )?;
         tx.execute("DELETE FROM note_attachments WHERE note_id = ?1", [id])?;
         for a in attachments {
@@ -605,7 +618,7 @@ impl Store {
         }
 
         let mut sql = String::from(
-            "SELECT n.id, n.folder_id, n.title, n.snippet, n.created_at, n.updated_at, n.pinned, n.deleted_at,
+            "SELECT n.id, n.folder_id, n.title, n.snippet, n.created_at, n.updated_at, n.pinned, n.deleted_at, n.source,
                     EXISTS(SELECT 1 FROM note_attachments a WHERE a.note_id = n.id)
              FROM notes n WHERE ",
         );
@@ -650,7 +663,7 @@ impl Store {
         sql.push_str(" ORDER BY n.pinned DESC, n.updated_at DESC");
 
         let mut stmt = self.conn.prepare(&sql)?;
-        let base_rows: Vec<(String, String, String, String, i64, i64, bool, Option<i64>, bool)> = stmt
+        let base_rows: Vec<(String, String, String, String, i64, i64, bool, Option<i64>, String, bool)> = stmt
             .query_map(rusqlite::params_from_iter(args.iter()), |r| {
                 Ok((
                     r.get(0)?,
@@ -662,6 +675,7 @@ impl Store {
                     r.get(6)?,
                     r.get(7)?,
                     r.get(8)?,
+                    r.get(9)?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
@@ -678,7 +692,7 @@ impl Store {
         )?;
 
         let mut out = Vec::with_capacity(base_rows.len());
-        for (id, folder_id, title, snippet, created_at, updated_at, pinned, deleted_at, has_attachments) in base_rows {
+        for (id, folder_id, title, snippet, created_at, updated_at, pinned, deleted_at, source, has_attachments) in base_rows {
             let tags: Vec<String> = tag_stmt
                 .query_map([&id], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
@@ -720,6 +734,7 @@ impl Store {
                 updated_at,
                 pinned,
                 deleted_at,
+                source,
                 has_attachments,
                 has_pdf,
                 tags,
@@ -980,6 +995,7 @@ mod tests {
             "Список покупок",
             "молоко",
             "Список покупок\nмолоко хлеб",
+            "",
             &[],
             &[],
             &[],
@@ -1017,9 +1033,11 @@ mod tests {
         }
         let s = Store::open(&p, None).unwrap();
         assert!(s.has_column("notes", "is_checklist").unwrap());
+        assert!(s.has_column("notes", "source").unwrap());
         assert!(s.has_column("notes_fts", "pdf_text").unwrap());
         let rows = s.list_notes(None, Some("Legacy"), false, None).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Legacy");
+        assert_eq!(rows[0].source, "");
     }
 }

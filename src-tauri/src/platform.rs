@@ -551,6 +551,52 @@ pub fn pick_folder<Rt: Runtime>(app: &AppHandle<Rt>) -> R<Option<String>> {
 }
 
 #[allow(dead_code)]
+pub fn ensure_microphone_permission() -> R<()> {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "AVFoundation", kind = "framework")]
+        extern "C" {}
+
+        use block2::RcBlock;
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, Bool};
+        use objc2_foundation::NSString;
+
+        const DENIED_MSG: &str = "Нет доступа к микрофону. Разрешите доступ для Notes P2P в Системных настройках → Конфиденциальность и безопасность → Микрофон.";
+
+        let cls = AnyClass::get(c"AVCaptureDevice")
+            .ok_or_else(|| "AVCaptureDevice недоступен".to_string())?;
+        let media_type = NSString::from_str("soun");
+        // AVAuthorizationStatus: 0 = NotDetermined, 1 = Restricted, 2 = Denied, 3 = Authorized
+        let status: isize = unsafe { msg_send![cls, authorizationStatusForMediaType: &*media_type] };
+        match status {
+            3 => return Ok(()),
+            0 => {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<bool>(1);
+                let block = RcBlock::new(move |granted: Bool| {
+                    let _ = tx.send(granted.as_bool());
+                });
+                unsafe {
+                    let _: () = msg_send![cls, requestAccessForMediaType: &*media_type, completionHandler: &*block];
+                }
+                let granted = rx
+                    .recv()
+                    .map_err(|_| "Не удалось получить ответ на запрос доступа к микрофону".to_string())?;
+                if granted {
+                    return Ok(());
+                }
+                return Err(DENIED_MSG.to_string());
+            }
+            _ => return Err(DENIED_MSG.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+#[allow(dead_code)]
 fn _unused<Rt: Runtime>(a: &AppHandle<Rt>) {
     let _ = a.path();
 }

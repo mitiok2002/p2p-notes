@@ -12,6 +12,7 @@
     Lock,
     LockOpen,
     MoreHorizontal,
+    Palette,
     Pencil,
     Plus,
     Settings,
@@ -20,13 +21,16 @@
   } from "@lucide/svelte";
   import { api, type Folder, type TagCount, type View } from "../lib/api";
   import { confirmAction } from "../lib/confirm.svelte";
+  import { getFolderColor, getFolderIcon } from "../lib/folderStyle";
   import { t } from "../lib/i18n";
+  import FolderSheet from "./FolderSheet.svelte";
   import ModalDialog from "./ModalDialog.svelte";
 
   let {
     folders,
     tags = [],
     openTasksCount = 0,
+    trashCount = 0,
     pairedDevicesCount = 0,
     onlineDevicesCount = 0,
     view,
@@ -39,12 +43,15 @@
     onselectTag,
     onopenSettings,
     oncloseDrawer,
+    oncreateFolder,
+    oneditFolder,
     onerror,
     onchanged,
   }: {
     folders: Folder[];
     tags?: TagCount[];
     openTasksCount?: number;
+    trashCount?: number;
     pairedDevicesCount?: number;
     onlineDevicesCount?: number;
     view: View;
@@ -57,13 +64,15 @@
     onselectTag: (tag: string | null) => void;
     onopenSettings: () => void;
     oncloseDrawer?: () => void;
+    oncreateFolder?: (parentId: string) => void;
+    oneditFolder?: (folder: Folder) => void;
     onerror: (e: unknown) => void;
     onchanged: () => void;
   } = $props();
 
-  // Which parentId currently has an inline "new folder" input (null = none, "" = root)
-  let addingParent = $state<string | null>(null);
-  let newName = $state("");
+  let sheetOpen = $state(false);
+  let sheetEditing = $state<Folder | null>(null);
+  let sheetParentId = $state("");
   let editing = $state<string | null>(null);
   let editName = $state("");
   let collapsed = $state<Record<string, boolean>>({});
@@ -183,26 +192,33 @@
     collapsed = { ...collapsed, [id]: !collapsed[id] };
   }
 
-  function startAdding(parentId: string, e?: MouseEvent) {
+  function openCreateFolder(parentId: string, e?: MouseEvent) {
     e?.stopPropagation();
     if (parentId) collapsed = { ...collapsed, [parentId]: false };
-    addingParent = parentId;
-    newName = "";
+    if (oncreateFolder) {
+      oncreateFolder(parentId);
+      return;
+    }
+    sheetEditing = null;
+    sheetParentId = parentId;
+    sheetOpen = true;
   }
 
-  async function addFolder() {
-    const parentId = addingParent;
-    const name = newName.trim();
-    addingParent = null;
-    newName = "";
-    if (!name || parentId === null) return;
-    try {
-      const id = await api.createFolder(name, parentId);
-      onchanged();
-      onselect({ kind: "folder", id });
+  function openEditFolder(f: Folder) {
+    if (oneditFolder) {
+      oneditFolder(f);
+      return;
+    }
+    sheetEditing = f;
+    sheetParentId = f.parent_id || "";
+    sheetOpen = true;
+  }
+
+  function handleSheetSaved(folderId: string) {
+    onchanged();
+    if (!sheetEditing) {
+      onselect({ kind: "folder", id: folderId });
       if (drawer) oncloseDrawer?.();
-    } catch (e) {
-      onerror(e);
     }
   }
 
@@ -260,29 +276,11 @@
   const focus = (el: HTMLInputElement) => el.focus();
 </script>
 
-{#snippet folderInput(depth: number)}
-  <input
-    class="my-0.5 rounded border px-2 py-1 text-sm outline-none"
-    style="margin-left: {0.5 + depth * 0.85}rem; margin-right: 0.5rem; border-color: var(--accent); background: var(--bg)"
-    placeholder={t("sidebar.folderPlaceholder")}
-    aria-label={t("sidebar.folderPlaceholder")}
-    bind:value={newName}
-    use:focus
-    onblur={addFolder}
-    onkeydown={(e) => {
-      if (e.key === "Enter") addFolder();
-      if (e.key === "Escape") {
-        addingParent = null;
-        newName = "";
-      }
-    }}
-  />
-{/snippet}
-
 {#snippet folderBranch(parentId: string, depth: number)}
   {#each childrenOf(parentId) as f (f.id)}
     {@const kids = childrenOf(f.id)}
     {@const isOpen = !collapsed[f.id]}
+    {@const FIcon = getFolderIcon(f.icon)}
     {#if editing === f.id}
       <input
         class="my-0.5 rounded border px-2 py-1 text-sm outline-none"
@@ -412,7 +410,7 @@
             editName = f.name;
           }}
         >
-          <FolderIcon size={folderIconSize} class="shrink-0" style="color: var(--accent-strong)" />
+          <FIcon size={folderIconSize} class="shrink-0" style="color: {getFolderColor(f.color)}" />
           <span class="truncate">{f.name}</span>
         </button>
         <button
@@ -444,9 +442,6 @@
 
     {#if isOpen && kids.length > 0}
       {@render folderBranch(f.id, depth + 1)}
-    {/if}
-    {#if addingParent === f.id}
-      {@render folderInput(depth + 1)}
     {/if}
   {/each}
 {/snippet}
@@ -547,14 +542,11 @@
       class="icon"
       aria-label={t("sidebar.newFolder")}
       title={t("sidebar.newFolder")}
-      onclick={() => startAdding("")}><FolderPlus size={15} /></button
+      onclick={(e) => openCreateFolder("", e)}><FolderPlus size={15} /></button
     >
   </div>
 
   {@render folderBranch("", 0)}
-  {#if addingParent === ""}
-    {@render folderInput(0)}
-  {/if}
 
   {#if tags.length > 0}
     <div class="mt-4 px-4 pb-1.5">
@@ -594,6 +586,9 @@
     >
       <Trash2 size={iconSize} />
       <span class="flex-1 truncate">{t("sidebar.trash")}</span>
+      {#if trashCount > 0}
+        <span class="badge tabular-nums">{trashCount}</span>
+      {/if}
     </button>
     {#if !drawer}
       <button
@@ -654,10 +649,19 @@
       type="button"
       role="menuitem"
       class="ctx-item"
-      onclick={() => runMenuAction((target) => startAdding(target.id))}
+      onclick={() => runMenuAction((target) => openCreateFolder(target.id))}
     >
       <Plus size={15} />
       <span>{t("sidebar.newSubfolder")}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      class="ctx-item"
+      onclick={() => runMenuAction((target) => openEditFolder(target))}
+    >
+      <Palette size={15} />
+      <span>{t("folder.editAction")}</span>
     </button>
     <button
       type="button"
@@ -736,6 +740,7 @@
           <span class="truncate">{t("sidebar.moveToRoot")}</span>
         </button>
         {#each candidates as cand (cand.id)}
+          {@const CIcon = getFolderIcon(cand.icon)}
           <button
             type="button"
             class="move-target"
@@ -743,7 +748,7 @@
             disabled={(src.parent_id || "") === cand.id}
             onclick={() => selectMoveTarget(cand.id)}
           >
-            <FolderIcon size={15} class="shrink-0" style="color: var(--accent-strong)" />
+            <CIcon size={15} class="shrink-0" style="color: {getFolderColor(cand.color)}" />
             <span class="truncate">{folderPath(cand)}</span>
           </button>
         {/each}
@@ -751,6 +756,17 @@
     </div>
   {/if}
 </ModalDialog>
+
+<FolderSheet
+  open={sheetOpen}
+  {narrow}
+  {folders}
+  editing={sheetEditing}
+  initialParentId={sheetParentId}
+  onclose={() => (sheetOpen = false)}
+  onsaved={handleSheetSaved}
+  {onerror}
+/>
 
 <style>
   .item {
