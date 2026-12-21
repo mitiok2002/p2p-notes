@@ -2,6 +2,28 @@
 
 All notable changes to **Notes P2P** are documented in this file.
 
+## [0.3.0] - 2026-12-21
+
+### Added
+
+- **Offline Voice Input & Rules (Stage 5A):** Local on-device speech recognition via ONNX Runtime (**GigaAM v3** and **Parakeet v3**), VAD silence auto-stop, configurable voice rules (auto-checklists, quick tasks, append-to-existing-list), and encrypted audio attachments.
+- **Global Desktop Voice Hotkey & Floating HUD:** Optional system-wide dictation shortcut on desktop (`In app` / `Global`) with a transparent, non-activating bottom-center HUD pill that records and saves notes without bringing the main window forward.
+- **Optional Android Background Sync:** Opt-in ForegroundService (`specialUse`) with `ConnectivityManager.NetworkCallback` and `MulticastLock` to keep P2P sync active in the background and automatically reconnect on network changes.
+- **mDNS Local Discovery & Sync Self-Healing:** Automatic LAN peer discovery via `iroh-mdns-address-lookup` plus `network_change()` refresh on reconnect.
+- **Mobile Swipe Gestures & Empty Trash:** Left/right swipe actions on Android for notes (Pin / Trash, Restore / Delete) and quick tasks (Done / Delete), plus an **Empty Trash** button (regular & Vault Trash) with Cancel-focused confirmation.
+- **Auto-Move Completed Checklist Items:** Optional setting (enabled by default) to automatically move checked items to the bottom of their own checklist after a short pause, and restore unchecked items above completed ones.
+- **Folder Colors & Icons:** Customizable folder colors and icons synced across desktop and mobile.
+
+### Changed
+
+- **Android OnePlus-Style Redesign & Unified App Icon:** Collapsing sticky headers with frosted blur (including a 1–2 line collapsing note title and right-aligned Undo/Redo pill in the editor), floating bottom tab bar with hold-to-dictate `+ / 🎙` FAB, swipe-to-dismiss bottom sheets, aligned Tasks & Vault screens, and a unified teal app icon across desktop and Android.
+- **macOS First-Click Activation:** Enabled `acceptFirstMouse` so clicking a note from another app selects it on the first click.
+
+### Fixed
+
+- **Android Editor IME & Checklists:** Fixed keyboard covering the floating toolbar pill, checkbox toggles popping up the keyboard or scrolling under the status bar, typing scrolling behind the pill, and `Backspace` in an empty last checklist item exiting the list cleanly.
+- **Purged Note Sync Resurrection:** Prevented late CRDT updates from resurrecting permanently purged notes.
+
 ## [0.2.1] - 2026-12-16
 
 ### Added
@@ -45,5 +67,6 @@ Initial MVP release of **Notes P2P**, serverless peer-to-peer notes and encrypte
 - **Encrypted Local Database:** SQLCipher database encryption backed by macOS Keychain (`com.mitiok2002.notesp2p` for Team-ID signed builds, `0600` `db-key.bin` fallback for ad-hoc local builds) and Android Keystore.
 - **Desktop, Android & Headless CLI:** Tauri v2 + Svelte 5 + TipTap app for macOS and Android, native Android plugin (`crates/tauri-plugin-native`), browser mock mode (`npx vite`), and headless TCP CLI (`crates/notes-core/examples/cli.rs`).
 
+[0.3.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mitiok2002/p2p-notes/releases/tag/v0.2.0
