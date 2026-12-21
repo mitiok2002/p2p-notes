@@ -652,9 +652,11 @@
                     class="m-note-li"
                     use:swipeRow={{
                       enabled: narrow && (trash ? Boolean(onrestore || onpurge) : Boolean(onpin || ondelete)),
+                      dismissRight: trash && Boolean(onrestore),
+                      dismissLeft: !trash && Boolean(ondelete),
                       onSwipeRight: trash
                         ? onrestore
-                          ? () => void onrestore(n.id)
+                          ? () => onrestore(n.id)
                           : undefined
                         : onpin
                           ? () => void onpin(n.id, !n.pinned)
@@ -664,7 +666,7 @@
                           ? () => void onpurge(n.id)
                           : undefined
                         : ondelete
-                          ? () => void ondelete(n.id)
+                          ? () => ondelete(n.id)
                           : undefined,
                     }}
                   >
@@ -1127,7 +1129,7 @@
     font-weight: 600;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.1s ease;
+    transition: opacity 160ms ease-out;
   }
   .swipe-bg-left {
     justify-content: flex-start;
@@ -1151,14 +1153,32 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .m-note-li:global([data-swipe="right"]) .swipe-bg-left,
   .m-note-li:global([data-swipe="left"]) .swipe-bg-right {
-    opacity: 1;
+    opacity: var(--swipe-p, 0);
+    transition: none;
   }
-  .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-icon {
+  .m-note-li:global([data-swipe="right"]) .swipe-bg-left .swipe-bg-icon,
+  .m-note-li:global([data-swipe="left"]) .swipe-bg-right .swipe-bg-icon {
+    transform: scale(calc(0.8 + 0.2 * var(--swipe-p, 0)));
+    transition: none;
+  }
+  .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-left .swipe-bg-icon,
+  .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-right .swipe-bg-icon {
     transform: scale(1.16);
+    transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .swipe-bg-icon,
+    .m-note-li:global([data-swipe="right"]) .swipe-bg-left .swipe-bg-icon,
+    .m-note-li:global([data-swipe="left"]) .swipe-bg-right .swipe-bg-icon,
+    .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-left .swipe-bg-icon,
+    .m-note-li:global([data-swipe-ready="true"]) .swipe-bg-right .swipe-bg-icon {
+      transform: none;
+      transition: none;
+    }
   }
   .empty-trash-pill {
     display: inline-flex;

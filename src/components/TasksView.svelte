@@ -1032,8 +1032,9 @@
                           class="task-swipe-li"
                           use:swipeRow={{
                             enabled: narrow && editingId !== item.id,
+                            dismissLeft: true,
                             onSwipeRight: () => void toggleItem(item),
-                            onSwipeLeft: () => void removeQuickTask(item.id),
+                            onSwipeLeft: () => removeQuickTask(item.id),
                           }}
                         >
                           <div class="task-swipe-bg left tone-ok" aria-hidden="true">
@@ -1188,8 +1189,9 @@
                       class="task-swipe-li"
                       use:swipeRow={{
                         enabled: narrow && editingId !== item.id,
+                        dismissLeft: true,
                         onSwipeRight: () => void toggleItem(item),
-                        onSwipeLeft: () => void removeQuickTask(item.id),
+                        onSwipeLeft: () => removeQuickTask(item.id),
                       }}
                     >
                       <div class="task-swipe-bg left tone-ok" aria-hidden="true">
@@ -1453,8 +1455,9 @@
                         class="task-swipe-li"
                         use:swipeRow={{
                           enabled: narrow,
+                          dismissLeft: true,
                           onSwipeRight: () => void toggleItem(item),
-                          onSwipeLeft: () => void removeQuickTask(item.id),
+                          onSwipeLeft: () => removeQuickTask(item.id),
                         }}
                       >
                         <div class="task-swipe-bg left tone-ok" aria-hidden="true">
@@ -1993,7 +1996,7 @@
     font-weight: 600;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.1s ease;
+    transition: opacity 160ms ease-out;
   }
   .task-swipe-bg.left {
     justify-content: flex-start;
@@ -2013,14 +2016,32 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .task-swipe-li:global([data-swipe="right"]) .task-swipe-bg.left,
   .task-swipe-li:global([data-swipe="left"]) .task-swipe-bg.right {
-    opacity: 1;
+    opacity: var(--swipe-p, 0);
+    transition: none;
   }
-  .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-icon {
+  .task-swipe-li:global([data-swipe="right"]) .task-swipe-bg.left .task-swipe-icon,
+  .task-swipe-li:global([data-swipe="left"]) .task-swipe-bg.right .task-swipe-icon {
+    transform: scale(calc(0.8 + 0.2 * var(--swipe-p, 0)));
+    transition: none;
+  }
+  .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-bg.left .task-swipe-icon,
+  .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-bg.right .task-swipe-icon {
     transform: scale(1.16);
+    transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .task-swipe-icon,
+    .task-swipe-li:global([data-swipe="right"]) .task-swipe-bg.left .task-swipe-icon,
+    .task-swipe-li:global([data-swipe="left"]) .task-swipe-bg.right .task-swipe-icon,
+    .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-bg.left .task-swipe-icon,
+    .task-swipe-li:global([data-swipe-ready="true"]) .task-swipe-bg.right .task-swipe-icon {
+      transform: none;
+      transition: none;
+    }
   }
   .check-box {
     position: relative;

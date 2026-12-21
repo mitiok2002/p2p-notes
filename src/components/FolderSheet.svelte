@@ -287,10 +287,23 @@
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    background: rgba(10, 16, 16, 0.48);
     overscroll-behavior: contain;
   }
+  .sheet-backdrop::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 16, 16, 0.48);
+    opacity: var(--sheet-backdrop-opacity, 1);
+    transition: opacity var(--sheet-backdrop-duration, 240ms) cubic-bezier(0.32, 0.72, 0, 1);
+    pointer-events: none;
+  }
+  .sheet-backdrop:global([data-sheet-dragging="true"])::before {
+    transition: none;
+  }
   .sheet-panel {
+    position: relative;
+    z-index: 1;
     width: 100%;
     max-width: 540px;
     max-height: 92dvh;
@@ -300,7 +313,8 @@
     color: var(--fg);
     border-top: 1px solid var(--border);
     box-shadow: 0 -12px 36px rgba(0, 0, 0, 0.22);
-    animation: folder-sheet-up 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform: translate3d(0, 0, 0);
+    transition: transform 0.34s cubic-bezier(0.32, 0.72, 0, 1);
   }
   .sheet-handle {
     width: 38px;
@@ -309,14 +323,23 @@
     background: var(--border);
     margin: 0 auto 0.8rem;
   }
-  @keyframes folder-sheet-up {
-    from {
-      transform: translateY(28px);
+  @starting-style {
+    .sheet-backdrop::before {
       opacity: 0;
     }
-    to {
-      transform: translateY(0);
-      opacity: 1;
+    .sheet-panel {
+      transform: translate3d(0, 100%, 0);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .sheet-panel {
+      transition: opacity 0.12s ease-out;
+    }
+    @starting-style {
+      .sheet-panel {
+        transform: translate3d(0, 0, 0);
+        opacity: 0;
+      }
     }
   }
   .pill-btn {
