@@ -31,7 +31,6 @@ Prebuilt installers and packages are published on [GitHub Releases](https://gith
 | Platform | Artifact | Link |
 | :--- | :--- | :--- |
 | **macOS (Apple Silicon)** | `NotesP2P_x.x.x_aarch64.dmg` | [Latest Release](https://github.com/mitiok2002/p2p-notes/releases/latest) |
-| **macOS (Intel)** | `NotesP2P_x.x.x_x64.dmg` | [Latest Release](https://github.com/mitiok2002/p2p-notes/releases/latest) |
 | **Windows (x64)** | `NotesP2P_x.x.x_x64-setup.exe` / `NotesP2P_x.x.x_x64_en-US.msi` | [Latest Release](https://github.com/mitiok2002/p2p-notes/releases/latest) |
 | **Android (ARM64)** | `NotesP2P_x.x.x_android-arm64.apk` | [Latest Release](https://github.com/mitiok2002/p2p-notes/releases/latest) |
 
@@ -51,7 +50,7 @@ Prebuilt installers and packages are published on [GitHub Releases](https://gith
 
 #### 1. macOS
 
-1. Download `NotesP2P_x.x.x_aarch64.dmg` (Apple Silicon) or `NotesP2P_x.x.x_x64.dmg` (Intel) and drag **Notes P2P.app** into **Applications**.
+1. Download `NotesP2P_x.x.x_aarch64.dmg` (Apple Silicon) and drag **Notes P2P.app** into **Applications**.
 2. If launching an unsigned/ad-hoc build triggers macOS Gatekeeper:
    - Open **System Settings → Privacy & Security → Open Anyway**, or run:
      ```bash
@@ -148,7 +147,6 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 | Платформа | Файл | Ссылка |
 | :--- | :--- | :--- |
 | **macOS (Apple Silicon)** | `NotesP2P_x.x.x_aarch64.dmg` | [Последний релиз](https://github.com/mitiok2002/p2p-notes/releases/latest) |
-| **macOS (Intel)** | `NotesP2P_x.x.x_x64.dmg` | [Последний релиз](https://github.com/mitiok2002/p2p-notes/releases/latest) |
 | **Windows (x64)** | `NotesP2P_x.x.x_x64-setup.exe` / `NotesP2P_x.x.x_x64_en-US.msi` | [Последний релиз](https://github.com/mitiok2002/p2p-notes/releases/latest) |
 | **Android (ARM64)** | `NotesP2P_x.x.x_android-arm64.apk` | [Последний релиз](https://github.com/mitiok2002/p2p-notes/releases/latest) |
 
@@ -168,7 +166,7 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 
 #### 1. macOS
 
-1. Скачайте `NotesP2P_x.x.x_aarch64.dmg` (Apple Silicon) или `NotesP2P_x.x.x_x64.dmg` (Intel) и перетащите **Notes P2P.app** в **Программы (Applications)**.
+1. Скачайте `NotesP2P_x.x.x_aarch64.dmg` (Apple Silicon) и перетащите **Notes P2P.app** в **Программы (Applications)**.
 2. Если неподписанная сборка блокируется Gatekeeper при первом запуске:
    - Откройте **Системные настройки → Конфиденциальность и безопасность → Всё равно открыть**, или выполните:
      ```bash

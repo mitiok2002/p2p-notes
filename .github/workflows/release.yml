@@ -83,7 +83,6 @@ jobs:
       matrix:
         target:
           - aarch64-apple-darwin
-          - x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v4
         with:
@@ -237,6 +236,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          New-Item -ItemType Directory -Force -Path target/release/build/examples, target/release/build/deps, target/release/examples, target/release/deps | Out-Null
           if (-not [string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
             npx tauri build --config src-tauri/tauri.updater.conf.json
           } else {
