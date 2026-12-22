@@ -1783,6 +1783,11 @@ export function openNote(
     ],
     editorProps: {
       attributes: { class: "note-editor np-editor-body", spellcheck: "true" },
+      clipboardTextSerializer(slice) {
+        return slice.content.textBetween(0, slice.content.size, "\n", (node) =>
+          node.type.name === "hardBreak" ? "\n" : "",
+        );
+      },
       handleDOMEvents: {
         beforeinput(view, event) {
           if (event.inputType !== "deleteContentBackward" || !view.editable) return false;

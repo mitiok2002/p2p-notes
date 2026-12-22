@@ -1,13 +1,16 @@
 package com.mitiok2002.notesp2p
 
 import android.content.Context
+import android.content.res.Configuration
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.view.View
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.round
 
 class MainActivity : TauriActivity() {
@@ -29,6 +32,8 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    val initialLight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES
+    applySystemBarAppearance(initialLight)
     if (BuildConfig.DEBUG) {
       WebView.setWebContentsDebuggingEnabled(true)
     }
@@ -37,6 +42,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     activeWebView = webView
+    webView.addJavascriptInterface(SystemBarsBridge(), "NotesNative")
     val contentView = findViewById<View>(android.R.id.content)
     if (contentView != null) {
       ViewCompat.setOnApplyWindowInsetsListener(contentView) { v, windowInsets ->
@@ -109,6 +115,21 @@ class MainActivity : TauriActivity() {
     lastBottomDp = round(bottomInsets.bottom / density).toInt()
     lastImeDp = round(imeInsets.bottom / density).toInt()
     applyInsets(webView, lastTopDp, lastBottomDp, lastImeDp)
+  }
+
+  private fun applySystemBarAppearance(light: Boolean) {
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    controller.isAppearanceLightStatusBars = light
+    controller.isAppearanceLightNavigationBars = light
+  }
+
+  inner class SystemBarsBridge {
+    @JavascriptInterface
+    fun setLightSystemBars(light: Boolean) {
+      runOnUiThread {
+        applySystemBarAppearance(light)
+      }
+    }
   }
 
   private fun applyInsets(webView: WebView, topDp: Int, bottomDp: Int, imeDp: Int) {

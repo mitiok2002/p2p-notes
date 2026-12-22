@@ -144,6 +144,11 @@
 </script>
 
 <div
+  class="dock-scrim pointer-events-none fixed inset-x-0 bottom-0 z-20"
+  aria-hidden="true"
+></div>
+
+<div
   class="pointer-events-none fixed inset-x-4 z-30 flex items-center justify-center"
   style="bottom: calc(16px + var(--safe-bottom));"
 >
@@ -154,7 +159,7 @@
   {:else}
     <div class="flex w-full items-center justify-between gap-3">
       <nav
-        class="np-frost-pill pointer-events-auto rounded-full p-1.5"
+        class="np-frost-pill dock-pill pointer-events-auto rounded-full p-1.5"
         aria-label={t("app.name")}
       >
         <div class="dock-track" style="--tab-count: 3; --active-idx: {activeTabIdx};">
@@ -238,6 +243,20 @@
 </div>
 
 <style>
+  .dock-scrim {
+    height: calc(92px + var(--safe-bottom));
+    background: linear-gradient(
+      to top,
+      var(--bg-list) 0%,
+      color-mix(in srgb, var(--bg-list) 82%, transparent) 55%,
+      transparent 100%
+    );
+  }
+  .dock-pill {
+    background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+  }
   .dock-track {
     position: relative;
     display: grid;

@@ -443,9 +443,9 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
 
 .np-list-sticky-title {
   transform-origin: left center;
-  opacity: var(--list-title-p, 0);
-  transform: translate3d(0, calc((1 - var(--list-title-p, 0)) * 14px), 0)
-    scale(calc(0.92 + 0.08 * var(--list-title-p, 0)));
+  opacity: var(--list-title-in, 0);
+  transform: translate3d(0, calc((1 - var(--list-title-in, 0)) * 10px), 0)
+    scale(calc(0.94 + 0.06 * var(--list-title-in, 0)));
   transition: none;
 }
 .np-list-sticky-title.force-visible {
@@ -455,8 +455,8 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
 }
 .np-list-large-title {
   transform-origin: left top;
-  opacity: calc(1 - var(--list-title-p, 0) * 0.75);
-  transform: scale(calc(1 - var(--list-title-p, 0) * 0.05));
+  opacity: calc(1 - var(--list-title-out, 0));
+  transform: scale(calc(1 - var(--list-title-out, 0) * 0.04));
 }
 @media (prefers-reduced-motion: reduce) {
   .np-list-sticky-title,

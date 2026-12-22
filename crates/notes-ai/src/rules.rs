@@ -67,6 +67,8 @@ pub struct VoiceRulesConfig {
     pub enabled: bool,
     #[serde(default = "default_true")]
     pub clean_fillers: bool,
+    #[serde(default = "default_true")]
+    pub convert_numbers: bool,
     #[serde(default)]
     pub keep_raw_transcript: bool,
     #[serde(default)]
@@ -100,6 +102,7 @@ pub fn default_rules_config() -> VoiceRulesConfig {
         version: RULES_SCHEMA_VERSION,
         enabled: true,
         clean_fillers: true,
+        convert_numbers: true,
         keep_raw_transcript: false,
         rules: vec![
             VoiceRule {
@@ -830,6 +833,374 @@ pub fn clean_speech(raw: &str, clean_fillers: bool) -> String {
     joined
 }
 
+// --------------------------------------------------------------------------- Spoken Russian Numbers (ITN)
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberWord {
+    Zero,
+    Unit(u64),
+    Teen(u64),
+    Ten(u64),
+    Hundred(u64),
+    Thousand,
+    Million,
+}
+
+fn parse_ru_number_word(core: &str) -> Option<NumberWord> {
+    let lower = core.to_lowercase().replace('ё', "е");
+    Some(match lower.as_str() {
+        "ноль" | "нуль" => NumberWord::Zero,
+        "один" | "одна" | "одно" => NumberWord::Unit(1),
+        "два" | "две" => NumberWord::Unit(2),
+        "три" => NumberWord::Unit(3),
+        "четыре" => NumberWord::Unit(4),
+        "пять" => NumberWord::Unit(5),
+        "шесть" => NumberWord::Unit(6),
+        "семь" => NumberWord::Unit(7),
+        "восемь" => NumberWord::Unit(8),
+        "девять" => NumberWord::Unit(9),
+        "десять" => NumberWord::Teen(10),
+        "одиннадцать" => NumberWord::Teen(11),
+        "двенадцать" => NumberWord::Teen(12),
+        "тринадцать" => NumberWord::Teen(13),
+        "четырнадцать" => NumberWord::Teen(14),
+        "пятнадцать" => NumberWord::Teen(15),
+        "шестнадцать" => NumberWord::Teen(16),
+        "семнадцать" => NumberWord::Teen(17),
+        "восемнадцать" => NumberWord::Teen(18),
+        "девятнадцать" => NumberWord::Teen(19),
+        "двадцать" => NumberWord::Ten(20),
+        "тридцать" => NumberWord::Ten(30),
+        "сорок" => NumberWord::Ten(40),
+        "пятьдесят" => NumberWord::Ten(50),
+        "шестьдесят" => NumberWord::Ten(60),
+        "семьдесят" => NumberWord::Ten(70),
+        "восемьдесят" => NumberWord::Ten(80),
+        "девяносто" => NumberWord::Ten(90),
+        "сто" => NumberWord::Hundred(100),
+        "двести" => NumberWord::Hundred(200),
+        "триста" => NumberWord::Hundred(300),
+        "четыреста" => NumberWord::Hundred(400),
+        "пятьсот" => NumberWord::Hundred(500),
+        "шестьсот" => NumberWord::Hundred(600),
+        "семьсот" => NumberWord::Hundred(700),
+        "восемьсот" => NumberWord::Hundred(800),
+        "девятьсот" => NumberWord::Hundred(900),
+        "тысяча" | "тысячи" | "тысяч" => NumberWord::Thousand,
+        "миллион" | "миллиона" | "миллионов" => NumberWord::Million,
+        _ => return None,
+    })
+}
+
+fn is_measurement_unit(word_raw: &str) -> bool {
+    let w = word_raw.to_lowercase().replace('ё', "е");
+    const PREFIXES: &[&str] = &[
+        "вольт",
+        "ампер",
+        "ватт",
+        "фарад",
+        "микрофарад",
+        "микрофарат",
+        "пикофарад",
+        "нанофарад",
+        "герц",
+        "килогерц",
+        "мегагерц",
+        "метр",
+        "грамм",
+        "литр",
+        "штук",
+        "рубл",
+        "доллар",
+        "процент",
+        "градус",
+        "час",
+        "минут",
+        "секунд",
+        "недел",
+        "месяц",
+    ];
+    const EXACT: &[&str] = &[
+        "ом", "ома", "омов", "мм", "см", "км", "кг", "мл", "шт", "евро", "день", "дня", "дней",
+        "год", "года", "лет",
+    ];
+    EXACT.contains(&w.as_str()) || PREFIXES.iter().any(|p| w.starts_with(p))
+}
+
+struct NumToken<'a> {
+    leading_ws: &'a str,
+    lead_punct: &'a str,
+    core: &'a str,
+    trail_punct: &'a str,
+}
+
+fn split_punct<'a>(tok: &'a str) -> (&'a str, &'a str, &'a str) {
+    let Some((first_idx, _)) = tok.char_indices().find(|(_, c)| c.is_alphanumeric()) else {
+        return (tok, "", "");
+    };
+    let Some((last_idx, last_ch)) = tok.char_indices().rfind(|(_, c)| c.is_alphanumeric()) else {
+        return (tok, "", "");
+    };
+    let end_idx = last_idx + last_ch.len_utf8();
+    (&tok[..first_idx], &tok[first_idx..end_idx], &tok[end_idx..])
+}
+
+fn tokenize_with_ws<'a>(text: &'a str) -> (Vec<NumToken<'a>>, &'a str) {
+    let mut tokens = Vec::new();
+    let mut idx = 0usize;
+    let bytes = text.len();
+
+    while idx < bytes {
+        let ws_start = idx;
+        for (rel, ch) in text[idx..].char_indices() {
+            if !ch.is_whitespace() {
+                idx += rel;
+                break;
+            }
+            if rel + ch.len_utf8() == bytes - idx {
+                return (tokens, &text[ws_start..]);
+            }
+        }
+        let leading_ws = &text[ws_start..idx];
+
+        let tok_start = idx;
+        let mut hit_ws = false;
+        for (rel, ch) in text[idx..].char_indices() {
+            if ch.is_whitespace() {
+                idx += rel;
+                hit_ws = true;
+                break;
+            }
+        }
+        if !hit_ws {
+            idx = bytes;
+        }
+        let (lead_punct, core, trail_punct) = split_punct(&text[tok_start..idx]);
+        tokens.push(NumToken {
+            leading_ws,
+            lead_punct,
+            core,
+            trail_punct,
+        });
+    }
+
+    (tokens, "")
+}
+
+struct PendingNumber {
+    start_idx: usize,
+    end_idx: usize,
+    total: u64,
+    group: u64,
+    group_has_value: bool,
+    group_rank: u8,    // 4 = empty, 3 = hundred, 2 = ten, 1 = unit/teen/zero
+    min_mult_rank: u8, // 3 = none, 2 = million, 1 = thousand
+    word_count: usize,
+}
+
+impl PendingNumber {
+    fn start(idx: usize, nw: NumberWord) -> Self {
+        let mut p = Self {
+            start_idx: idx,
+            end_idx: idx,
+            total: 0,
+            group: 0,
+            group_has_value: false,
+            group_rank: 4,
+            min_mult_rank: 3,
+            word_count: 1,
+        };
+        match nw {
+            NumberWord::Zero => {
+                p.group = 0;
+                p.group_has_value = true;
+                p.group_rank = 1;
+            }
+            NumberWord::Unit(v) => {
+                p.group = v;
+                p.group_has_value = true;
+                p.group_rank = 1;
+            }
+            NumberWord::Teen(v) => {
+                p.group = v;
+                p.group_has_value = true;
+                p.group_rank = 1;
+            }
+            NumberWord::Ten(v) => {
+                p.group = v;
+                p.group_has_value = true;
+                p.group_rank = 2;
+            }
+            NumberWord::Hundred(v) => {
+                p.group = v;
+                p.group_has_value = true;
+                p.group_rank = 3;
+            }
+            NumberWord::Thousand => {
+                p.total = 1_000;
+                p.min_mult_rank = 1;
+            }
+            NumberWord::Million => {
+                p.total = 1_000_000;
+                p.min_mult_rank = 2;
+            }
+        }
+        p
+    }
+
+    fn try_extend(&mut self, idx: usize, nw: NumberWord, tokens: &[NumToken<'_>]) -> bool {
+        let prev = &tokens[self.end_idx];
+        let curr = &tokens[idx];
+        if !prev.trail_punct.is_empty()
+            || !curr.lead_punct.is_empty()
+            || curr.leading_ws.contains('\n')
+        {
+            return false;
+        }
+
+        match nw {
+            NumberWord::Zero => return false,
+            NumberWord::Hundred(v) => {
+                if self.group_rank <= 3 {
+                    return false;
+                }
+                self.group = v;
+                self.group_has_value = true;
+                self.group_rank = 3;
+            }
+            NumberWord::Ten(v) => {
+                if self.group_rank <= 2 {
+                    return false;
+                }
+                self.group = self.group.saturating_add(v);
+                self.group_has_value = true;
+                self.group_rank = 2;
+            }
+            NumberWord::Teen(v) => {
+                if self.group_rank <= 2 {
+                    return false;
+                }
+                self.group = self.group.saturating_add(v);
+                self.group_has_value = true;
+                self.group_rank = 1;
+            }
+            NumberWord::Unit(v) => {
+                if self.group_rank <= 1 {
+                    return false;
+                }
+                self.group = self.group.saturating_add(v);
+                self.group_has_value = true;
+                self.group_rank = 1;
+            }
+            NumberWord::Thousand => {
+                if self.min_mult_rank <= 1 {
+                    return false;
+                }
+                let coeff = if self.group_has_value { self.group } else { 1 };
+                self.total = self.total.saturating_add(coeff.saturating_mul(1_000));
+                self.group = 0;
+                self.group_has_value = false;
+                self.group_rank = 4;
+                self.min_mult_rank = 1;
+            }
+            NumberWord::Million => {
+                if self.min_mult_rank <= 2 {
+                    return false;
+                }
+                let coeff = if self.group_has_value { self.group } else { 1 };
+                self.total = self.total.saturating_add(coeff.saturating_mul(1_000_000));
+                self.group = 0;
+                self.group_has_value = false;
+                self.group_rank = 4;
+                self.min_mult_rank = 2;
+            }
+        }
+        self.end_idx = idx;
+        self.word_count += 1;
+        true
+    }
+
+    fn flush(self, out: &mut String, tokens: &[NumToken<'_>]) {
+        let first = &tokens[self.start_idx];
+        let last = &tokens[self.end_idx];
+        out.push_str(first.leading_ws);
+
+        let is_standalone_one = self.word_count == 1 && self.total == 0 && self.group == 1;
+        if is_standalone_one {
+            let followed_by_unit = tokens.get(self.end_idx + 1).is_some_and(|next| {
+                last.trail_punct.is_empty()
+                    && !next.leading_ws.contains('\n')
+                    && next.lead_punct.is_empty()
+                    && !next.core.is_empty()
+                    && is_measurement_unit(next.core)
+            });
+            if !followed_by_unit {
+                out.push_str(first.lead_punct);
+                out.push_str(first.core);
+                out.push_str(first.trail_punct);
+                return;
+            }
+        }
+
+        let value = self.total.saturating_add(self.group);
+        out.push_str(first.lead_punct);
+        out.push_str(&value.to_string());
+        out.push_str(last.trail_punct);
+    }
+}
+
+/// Converts spoken Russian cardinal number words to digits offline.
+pub fn convert_spoken_numbers(text: &str) -> String {
+    let (tokens, trailing_ws) = tokenize_with_ws(text);
+    if tokens.is_empty() {
+        return text.to_string();
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut pending: Option<PendingNumber> = None;
+
+    for (i, tok) in tokens.iter().enumerate() {
+        let parsed = if tok.core.is_empty() {
+            None
+        } else {
+            parse_ru_number_word(tok.core)
+        };
+
+        match (pending.take(), parsed) {
+            (Some(mut p), Some(nw)) => {
+                if p.try_extend(i, nw, &tokens) {
+                    pending = Some(p);
+                } else {
+                    p.flush(&mut out, &tokens);
+                    pending = Some(PendingNumber::start(i, nw));
+                }
+            }
+            (None, Some(nw)) => {
+                pending = Some(PendingNumber::start(i, nw));
+            }
+            (Some(p), None) => {
+                p.flush(&mut out, &tokens);
+                out.push_str(tok.leading_ws);
+                out.push_str(tok.lead_punct);
+                out.push_str(tok.core);
+                out.push_str(tok.trail_punct);
+            }
+            (None, None) => {
+                out.push_str(tok.leading_ws);
+                out.push_str(tok.lead_punct);
+                out.push_str(tok.core);
+                out.push_str(tok.trail_punct);
+            }
+        }
+    }
+
+    if let Some(p) = pending {
+        p.flush(&mut out, &tokens);
+    }
+    out.push_str(trailing_ws);
+    out
+}
+
 // --------------------------------------------------------------------------- Trigger Matching
 
 fn strip_leading_wrappers(s: &str) -> &str {
@@ -1360,7 +1731,10 @@ pub fn apply_voice_rules(
     config: &VoiceRulesConfig,
     today_iso: Option<&str>,
 ) -> VoiceRuleResult {
-    let cleaned_text = clean_speech(raw, config.enabled && config.clean_fillers);
+    let mut cleaned_text = clean_speech(raw, config.enabled && config.clean_fillers);
+    if config.enabled && config.convert_numbers && !cleaned_text.is_empty() {
+        cleaned_text = convert_spoken_numbers(&cleaned_text);
+    }
     if !config.enabled || cleaned_text.is_empty() {
         return VoiceRuleResult {
             rule_id: None,
@@ -1818,5 +2192,83 @@ mod tests {
         assert_eq!(migrated.rules[2].id, "custom-1");
         assert_eq!(migrated.rules[2].name, "Дневник");
         assert_eq!(migrated.rules[2].append_mode, AppendMode::AlwaysNew);
+    }
+
+    #[test]
+    fn convert_spoken_numbers_exact_dictation_and_variants() {
+        assert_eq!(
+            convert_spoken_numbers(
+                "Тридцать пять вольт шестьсот восемьдесят микрофарат пятьдесят вольт шестьсот восемьдесят микрофарад тридцать пять вольт шестьсот восемьдесят микрофарат двадцать пять вольт двести двадцать микрофарат"
+            ),
+            "35 вольт 680 микрофарат 50 вольт 680 микрофарад 35 вольт 680 микрофарат 25 вольт 220 микрофарат"
+        );
+        assert_eq!(convert_spoken_numbers("ноль"), "0");
+        assert_eq!(convert_spoken_numbers("нуль градусов"), "0 градусов");
+        assert_eq!(convert_spoken_numbers("один миллион двести тысяч"), "1200000");
+        assert_eq!(convert_spoken_numbers("(двадцать пять)"), "(25)");
+    }
+
+    #[test]
+    fn convert_spoken_numbers_compound_and_multipliers() {
+        assert_eq!(convert_spoken_numbers("тысяча двести тридцать четыре"), "1234");
+        assert_eq!(convert_spoken_numbers("две тысячи пять"), "2005");
+        assert_eq!(convert_spoken_numbers("двадцать один"), "21");
+        assert_eq!(convert_spoken_numbers("сто один"), "101");
+        assert_eq!(convert_spoken_numbers("тысяча один"), "1001");
+    }
+
+    #[test]
+    fn convert_spoken_numbers_consecutive_and_punctuation_boundaries() {
+        assert_eq!(convert_spoken_numbers("двадцать тридцать"), "20 30");
+        assert_eq!(convert_spoken_numbers("пять шесть"), "5 6");
+        assert_eq!(convert_spoken_numbers("двадцать, пять."), "20, 5.");
+        assert_eq!(convert_spoken_numbers("двадцать\nпять"), "20\n5");
+    }
+
+    #[test]
+    fn convert_spoken_numbers_standalone_one_guard() {
+        assert_eq!(convert_spoken_numbers("один из вариантов"), "один из вариантов");
+        assert_eq!(convert_spoken_numbers("один вольт"), "1 вольт");
+        assert_eq!(convert_spoken_numbers("двадцать одна штука"), "21 штука");
+        assert_eq!(convert_spoken_numbers("одна минута"), "1 минута");
+        assert_eq!(convert_spoken_numbers("одно правило"), "одно правило");
+        assert_eq!(convert_spoken_numbers("один, вольт"), "один, вольт");
+    }
+
+    #[test]
+    fn convert_numbers_flag_and_backward_compat_default() {
+        let mut cfg = default_rules_config();
+        assert!(cfg.convert_numbers);
+
+        let converted = apply_voice_rules("тридцать пять вольт", &cfg, Some("2026-06-15"));
+        assert_eq!(converted.cleaned_text, "35 вольт");
+
+        let rule_res = apply_voice_rules(
+            "Список покупок: две бутылки молока, пять яблок",
+            &cfg,
+            Some("2026-06-15"),
+        );
+        assert_eq!(rule_res.rule_id.as_deref(), Some("shopping"));
+        assert_eq!(
+            rule_res.items,
+            vec![
+                ParsedTaskItem { text: "2 бутылки молока".into(), due: None },
+                ParsedTaskItem { text: "5 яблок".into(), due: None },
+            ]
+        );
+
+        cfg.convert_numbers = false;
+        let untouched = apply_voice_rules("тридцать пять вольт", &cfg, Some("2026-06-15"));
+        assert_eq!(untouched.cleaned_text, "тридцать пять вольт");
+
+        let old_json = r#"{
+  "version": 2,
+  "enabled": true,
+  "clean_fillers": true,
+  "keep_raw_transcript": false,
+  "rules": []
+}"#;
+        let parsed: VoiceRulesConfig = serde_json::from_str(old_json).unwrap();
+        assert!(parsed.convert_numbers);
     }
 }

@@ -329,6 +329,7 @@ function defaultVoiceRulesConfig(): VoiceRulesConfig {
     version: 2,
     enabled: true,
     clean_fillers: true,
+    convert_numbers: true,
     keep_raw_transcript: false,
     rules: [
       {
@@ -421,6 +422,7 @@ function sanitizeRulesConfig(raw: VoiceRulesConfig): VoiceRulesConfig {
     version: Number(raw.version) || 2,
     enabled: Boolean(raw.enabled),
     clean_fillers: Boolean(raw.clean_fillers),
+    convert_numbers: raw.convert_numbers !== undefined ? Boolean(raw.convert_numbers) : true,
     keep_raw_transcript: Boolean(raw.keep_raw_transcript),
     rules: (raw.rules ?? [])
       .map((r) => {

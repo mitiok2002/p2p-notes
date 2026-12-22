@@ -62,12 +62,16 @@
   let backupFile = $state<PickedFile | null>(null);
   let unlockInput = $state<HTMLInputElement | null>(null);
   let narrowRootEl = $state<HTMLDivElement | null>(null);
+  let largeTitleEl = $state<HTMLHeadingElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let scrolled = $state(false);
 
   function updateScrollProgress(top: number) {
-    const p = Math.max(0, Math.min(1, (top - 8) / 44));
-    narrowRootEl?.style.setProperty("--list-title-p", p.toFixed(3));
+    const h1H = largeTitleEl?.offsetHeight || 40;
+    const outP = Math.max(0, Math.min(1, (top - 4) / Math.max(24, h1H * 0.65)));
+    const inP = Math.max(0, Math.min(1, (top - h1H * 0.62) / 28));
+    narrowRootEl?.style.setProperty("--list-title-out", outP.toFixed(3));
+    narrowRootEl?.style.setProperty("--list-title-in", inP.toFixed(3));
     const isScrolled = top > 24;
     if (isScrolled !== scrolled) scrolled = isScrolled;
   }
@@ -381,7 +385,10 @@
     >
       {#if narrow}
         <div class="mb-1 px-0.5">
-          <h1 class="np-list-large-title text-[32px] leading-tight font-bold tracking-tight">{t("vault.title")}</h1>
+          <h1
+            bind:this={largeTitleEl}
+            class="np-list-large-title text-[32px] leading-tight font-bold tracking-tight"
+          >{t("vault.title")}</h1>
         </div>
       {/if}
       <div

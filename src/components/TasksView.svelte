@@ -109,12 +109,16 @@
 
   // Mobile collapsing header & local search state
   let narrowRootEl = $state<HTMLElement | null>(null);
+  let largeTitleEl = $state<HTMLHeadingElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let scrolled = $state(false);
 
   function updateScrollProgress(top: number) {
-    const p = Math.max(0, Math.min(1, (top - 8) / 44));
-    narrowRootEl?.style.setProperty("--list-title-p", p.toFixed(3));
+    const h1H = largeTitleEl?.offsetHeight || 40;
+    const outP = Math.max(0, Math.min(1, (top - 4) / Math.max(24, h1H * 0.65)));
+    const inP = Math.max(0, Math.min(1, (top - h1H * 0.62) / 28));
+    narrowRootEl?.style.setProperty("--list-title-out", outP.toFixed(3));
+    narrowRootEl?.style.setProperty("--list-title-in", inP.toFixed(3));
     const isScrolled = top > 24;
     if (isScrolled !== scrolled) scrolled = isScrolled;
   }
@@ -852,7 +856,10 @@
         {#if narrow}
           <!-- Large collapsing header (NO counter under title) -->
           <div class="flex items-center justify-between gap-2 px-0.5">
-            <h1 class="np-list-large-title truncate text-[32px] leading-tight font-bold tracking-tight">{detailTitle}</h1>
+            <h1
+              bind:this={largeTitleEl}
+              class="np-list-large-title truncate text-[32px] leading-tight font-bold tracking-tight"
+            >{detailTitle}</h1>
             {#if section.kind === "note" && selectedChecklist}
               <button
                 type="button"
@@ -998,10 +1005,10 @@
                 class="overflow-hidden rounded-[20px]"
                 style="background: var(--bg-card); box-shadow: 0 1px 3px rgba(15, 45, 45, 0.05);"
               >
-                <div class="flex items-center gap-2 px-4 py-2.5">
+                <div class="flex items-center gap-2 px-4 py-2">
                   <button
                     type="button"
-                    class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    class="flex min-h-[40px] min-w-0 flex-1 items-center gap-2 text-left"
                     aria-expanded={!isCollapsed}
                     onclick={() => toggleGroup(grp.key)}
                   >
@@ -1022,13 +1029,13 @@
                   {#if grp.noteId && grp.folderId !== undefined}
                     <button
                       type="button"
-                      class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
-                      style="color: var(--fg-dim)"
+                      class="group-open-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                      style="background: var(--bg-list); color: var(--fg-dim);"
                       title={t("tasks.openNote")}
                       aria-label={t("tasks.openNote")}
                       onclick={() => onopenNote(grp.noteId!, grp.folderId!)}
                     >
-                      <ExternalLink size={13} />
+                      <ExternalLink size={14} />
                     </button>
                   {/if}
                 </div>
@@ -1046,16 +1053,16 @@
                             onSwipeLeft: () => removeQuickTask(item.id),
                           }}
                         >
-                          <div class="task-swipe-bg left tone-ok" aria-hidden="true">
+                          <div class="task-swipe-bg left tone-accent" aria-hidden="true">
                             <span class="task-swipe-icon">
-                              {#if item.done}<RotateCcw size={16} />{:else}<Check size={16} strokeWidth={2.5} />{/if}
+                              {#if item.done}<RotateCcw size={18} />{:else}<Check size={18} strokeWidth={2.5} />{/if}
                             </span>
                             <span>{item.done ? t("tasks.swipeUndo") : t("tasks.swipeDone")}</span>
                           </div>
                           <div class="task-swipe-bg right tone-danger" aria-hidden="true">
                             <span>{t("tasks.swipeDelete")}</span>
                             <span class="task-swipe-icon">
-                              <Trash2 size={16} />
+                              <Trash2 size={18} />
                             </span>
                           </div>
                           <div class="task-row m-task-row task-swipe-fg" data-swipe-fg>
@@ -1101,43 +1108,33 @@
                                   {item.text || t("common.untitled")}
                                 </button>
                               {/if}
-                              <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
+                              {#if item.due !== null}
+                                <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
+                                  <DueDatePopover
+                                    value={item.due}
+                                    onselect={(iso) => setItemDue(item, iso)}
+                                    triggerLabel={`${t("tasks.setDue")}: ${formatDueDate(item.due)}`}
+                                    triggerTitle={t("tasks.setDue")}
+                                    triggerClass={`due-chip set ${!item.done && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                                    triggerText={formatDueDate(item.due)}
+                                    showClear={true}
+                                  />
+                                </div>
+                              {/if}
+                            </div>
+                            {#if item.due === null}
+                              <div class="due-picker-wrap relative -my-1 -mr-1 shrink-0 self-start">
                                 <DueDatePopover
                                   value={item.due}
                                   onselect={(iso) => setItemDue(item, iso)}
-                                  triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                                  triggerLabel={t("tasks.setDue")}
                                   triggerTitle={t("tasks.setDue")}
-                                  triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
-                                  triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
-                                  showClear={item.due !== null}
+                                  triggerClass="due-icon-btn"
+                                  triggerText=""
+                                  showClear={false}
                                 />
-                                <div class="ml-auto flex items-center gap-0.5">
-                                  {#if editingId !== item.id}
-                                    <button
-                                      type="button"
-                                      class="del-btn"
-                                      aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
-                                      title={t("tasks.editTask")}
-                                      onclick={() => {
-                                        editingId = item.id;
-                                        editText = item.text;
-                                      }}
-                                    >
-                                      <Pencil size={14} />
-                                    </button>
-                                  {/if}
-                                  <button
-                                    type="button"
-                                    class="del-btn"
-                                    aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
-                                    title={t("common.delete")}
-                                    onclick={() => removeQuickTask(item.id)}
-                                  >
-                                    <X size={14} />
-                                  </button>
-                                </div>
                               </div>
-                            </div>
+                            {/if}
                           </div>
                         </li>
                       {:else}
@@ -1158,18 +1155,33 @@
                             <span id="task-text-{item.key}" class="np-editor-body block text-sm leading-snug break-words">
                               {item.text || t("common.untitled")}
                             </span>
-                            <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
+                            {#if item.due !== null}
+                              <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
+                                <DueDatePopover
+                                  value={item.due}
+                                  onselect={(iso) => setItemDue(item, iso)}
+                                  triggerLabel={`${t("tasks.setDue")}: ${formatDueDate(item.due)}`}
+                                  triggerTitle={t("tasks.setDue")}
+                                  triggerClass={`due-chip set ${!item.done && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                                  triggerText={formatDueDate(item.due)}
+                                  showClear={true}
+                                />
+                              </div>
+                            {/if}
+                          </div>
+                          {#if item.due === null}
+                            <div class="due-picker-wrap relative -my-1 -mr-1 shrink-0 self-start">
                               <DueDatePopover
                                 value={item.due}
                                 onselect={(iso) => setItemDue(item, iso)}
-                                triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                                triggerLabel={t("tasks.setDue")}
                                 triggerTitle={t("tasks.setDue")}
-                                triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
-                                triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
-                                showClear={item.due !== null}
+                                triggerClass="due-icon-btn"
+                                triggerText=""
+                                showClear={false}
                               />
                             </div>
-                          </div>
+                          {/if}
                         </li>
                       {/if}
                     {/each}
@@ -1204,16 +1216,16 @@
                         onSwipeLeft: () => removeQuickTask(item.id),
                       }}
                     >
-                      <div class="task-swipe-bg left tone-ok" aria-hidden="true">
+                      <div class="task-swipe-bg left tone-accent" aria-hidden="true">
                         <span class="task-swipe-icon">
-                          {#if item.done}<RotateCcw size={16} />{:else}<Check size={16} strokeWidth={2.5} />{/if}
+                          {#if item.done}<RotateCcw size={18} />{:else}<Check size={18} strokeWidth={2.5} />{/if}
                         </span>
                         <span>{item.done ? t("tasks.swipeUndo") : t("tasks.swipeDone")}</span>
                       </div>
                       <div class="task-swipe-bg right tone-danger" aria-hidden="true">
                         <span>{t("tasks.swipeDelete")}</span>
                         <span class="task-swipe-icon">
-                          <Trash2 size={16} />
+                          <Trash2 size={18} />
                         </span>
                       </div>
                       <div class="task-row m-task-row task-swipe-fg" data-swipe-fg>
@@ -1230,7 +1242,7 @@
                           {#if item.done}<Check size={12} strokeWidth={3} />{/if}
                         </button>
 
-                        <div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                        <div class="flex min-w-0 flex-1 flex-col gap-1">
                           <div class="min-w-0 flex-1">
                             {#if editingId === item.id}
                               <input
@@ -1263,41 +1275,33 @@
                             {/if}
                           </div>
 
-                          <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
+                          {#if item.due !== null}
+                            <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5">
+                              <DueDatePopover
+                                value={item.due}
+                                onselect={(iso) => setItemDue(item, iso)}
+                                triggerLabel={`${t("tasks.setDue")}: ${formatDueDate(item.due)}`}
+                                triggerTitle={t("tasks.setDue")}
+                                triggerClass={`due-chip set ${!item.done && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                                triggerText={formatDueDate(item.due)}
+                                showClear={true}
+                              />
+                            </div>
+                          {/if}
+                        </div>
+                        {#if item.due === null}
+                          <div class="due-picker-wrap relative -my-1 -mr-1 shrink-0 self-start">
                             <DueDatePopover
                               value={item.due}
                               onselect={(iso) => setItemDue(item, iso)}
-                              triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                              triggerLabel={t("tasks.setDue")}
                               triggerTitle={t("tasks.setDue")}
-                              triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
-                              triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
-                              showClear={item.due !== null}
+                              triggerClass="due-icon-btn"
+                              triggerText=""
+                              showClear={false}
                             />
-                            {#if editingId !== item.id}
-                              <button
-                                type="button"
-                                class="del-btn"
-                                aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
-                                title={t("tasks.editTask")}
-                                onclick={() => {
-                                  editingId = item.id;
-                                  editText = item.text;
-                                }}
-                              >
-                                <Pencil size={14} />
-                              </button>
-                            {/if}
-                            <button
-                              type="button"
-                              class="del-btn"
-                              aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
-                              title={t("common.delete")}
-                              onclick={() => removeQuickTask(item.id)}
-                            >
-                              <X size={14} />
-                            </button>
                           </div>
-                        </div>
+                        {/if}
                       </div>
                     </li>
                   {:else}
@@ -1363,55 +1367,72 @@
                         {/if}
                       </div>
 
-                      <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
-                        {#if item.kind === "note" && section.kind !== "note"}
-                          <button
-                            type="button"
-                            class="origin-chip max-w-[180px] sm:max-w-[160px] truncate"
-                            title={item.noteTitle}
-                            onclick={() => onopenNote(item.noteId, item.folderId)}
-                          >
-                            {narrow ? `↗ ${item.noteTitle}` : item.noteTitle}
-                          </button>
-                        {/if}
+                      {#if !narrow || (item.kind === "note" && section.kind !== "note") || item.due !== null}
+                        <div class="due-picker-wrap relative flex flex-wrap items-center gap-1.5 sm:shrink-0 sm:flex-nowrap">
+                          {#if item.kind === "note" && section.kind !== "note"}
+                            <button
+                              type="button"
+                              class="origin-chip max-w-[180px] sm:max-w-[160px] truncate"
+                              title={item.noteTitle}
+                              onclick={() => onopenNote(item.noteId, item.folderId)}
+                            >
+                              {narrow ? `↗ ${item.noteTitle}` : item.noteTitle}
+                            </button>
+                          {/if}
 
-                        <DueDatePopover
-                          value={item.due}
-                          onselect={(iso) => setItemDue(item, iso)}
-                          triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
-                          triggerTitle={t("tasks.setDue")}
-                          triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
-                          triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
-                          showClear={item.due !== null}
-                        />
+                          {#if !narrow || item.due !== null}
+                            <DueDatePopover
+                              value={item.due}
+                              onselect={(iso) => setItemDue(item, iso)}
+                              triggerLabel={item.due ? `${t("tasks.setDue")}: ${formatDueDate(item.due)}` : t("tasks.setDue")}
+                              triggerTitle={t("tasks.setDue")}
+                              triggerClass={`due-chip ${item.due !== null ? "set" : ""} ${!item.done && item.due !== null && item.due < today ? "overdue" : ""} ${!item.done && item.due === today ? "today" : ""}`}
+                              triggerText={item.due ? formatDueDate(item.due) : t("tasks.setDue")}
+                              showClear={item.due !== null}
+                            />
+                          {/if}
 
-                        {#if item.kind === "quick"}
-                          {#if editingId !== item.id}
+                          {#if !narrow && item.kind === "quick"}
+                            {#if editingId !== item.id}
+                              <button
+                                type="button"
+                                class="del-btn"
+                                aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
+                                title={t("tasks.editTask")}
+                                onclick={() => {
+                                  editingId = item.id;
+                                  editText = item.text;
+                                }}
+                              >
+                                <Pencil size={14} />
+                              </button>
+                            {/if}
                             <button
                               type="button"
                               class="del-btn"
-                              aria-label={`${t("tasks.editTask")}: ${item.text || t("common.untitled")}`}
-                              title={t("tasks.editTask")}
-                              onclick={() => {
-                                editingId = item.id;
-                                editText = item.text;
-                              }}
+                              aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
+                              title={t("common.delete")}
+                              onclick={() => removeQuickTask(item.id)}
                             >
-                              <Pencil size={14} />
+                              <X size={14} />
                             </button>
                           {/if}
-                          <button
-                            type="button"
-                            class="del-btn"
-                            aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
-                            title={t("common.delete")}
-                            onclick={() => removeQuickTask(item.id)}
-                          >
-                            <X size={14} />
-                          </button>
-                        {/if}
-                      </div>
+                        </div>
+                      {/if}
                     </div>
+                    {#if narrow && item.due === null}
+                      <div class="due-picker-wrap relative -my-1 -mr-1 shrink-0 self-start">
+                        <DueDatePopover
+                          value={item.due}
+                          onselect={(iso) => setItemDue(item, iso)}
+                          triggerLabel={t("tasks.setDue")}
+                          triggerTitle={t("tasks.setDue")}
+                          triggerClass="due-icon-btn"
+                          triggerText=""
+                          showClear={false}
+                        />
+                      </div>
+                    {/if}
                   </li>
                   {/if}
                 {/each}
@@ -1470,16 +1491,16 @@
                           onSwipeLeft: () => removeQuickTask(item.id),
                         }}
                       >
-                        <div class="task-swipe-bg left tone-ok" aria-hidden="true">
+                        <div class="task-swipe-bg left tone-accent" aria-hidden="true">
                           <span class="task-swipe-icon">
-                            <RotateCcw size={16} />
+                            <RotateCcw size={18} />
                           </span>
                           <span>{t("tasks.swipeUndo")}</span>
                         </div>
                         <div class="task-swipe-bg right tone-danger" aria-hidden="true">
                           <span>{t("tasks.swipeDelete")}</span>
                           <span class="task-swipe-icon">
-                            <Trash2 size={16} />
+                            <Trash2 size={18} />
                           </span>
                         </div>
                         <div class="task-row m-task-row task-swipe-fg" data-swipe-fg>
@@ -1502,17 +1523,6 @@
                             >
                               {item.text || t("common.untitled")}
                             </span>
-                            <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
-                              <button
-                                type="button"
-                                class="del-btn"
-                                aria-label={`${t("common.delete")}: ${item.text || t("common.untitled")}`}
-                                title={t("common.delete")}
-                                onclick={() => removeQuickTask(item.id)}
-                              >
-                                <X size={14} />
-                              </button>
-                            </div>
                           </div>
                         </div>
                       </li>
@@ -1992,7 +2002,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 16px;
+    padding: 0 18px;
     font-size: 12px;
     font-weight: 600;
     opacity: 0;
@@ -2005,9 +2015,9 @@
   .task-swipe-bg.right {
     justify-content: flex-end;
   }
-  .task-swipe-bg.tone-ok {
-    background: var(--ok);
-    color: #ffffff;
+  .task-swipe-bg.tone-accent {
+    background: var(--accent);
+    color: var(--accent-fg);
   }
   .task-swipe-bg.tone-danger {
     background: var(--danger-solid);
@@ -2138,6 +2148,44 @@
     border-color: var(--danger);
     background: var(--danger-soft);
     color: var(--danger-soft-fg);
+  }
+  .due-picker-wrap :global(.due-icon-btn) {
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg-dim);
+    opacity: 0.72;
+    background: transparent;
+    border: 1px solid transparent;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      transform 140ms var(--ease-out),
+      background-color 140ms var(--ease-out),
+      color 140ms var(--ease-out),
+      opacity 140ms var(--ease-out);
+  }
+  .due-picker-wrap :global(.due-icon-btn:active) {
+    transform: scale(0.92);
+    background: var(--bg-hover);
+    opacity: 1;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .due-picker-wrap :global(.due-icon-btn:hover) {
+      background: var(--bg-hover);
+      color: var(--fg);
+      opacity: 1;
+    }
+  }
+  .group-open-btn {
+    touch-action: manipulation;
+    transition: transform 140ms var(--ease-out), background-color 140ms var(--ease-out);
+  }
+  .group-open-btn:active {
+    transform: scale(0.95);
   }
   .origin-chip {
     padding: 0.14rem 0.48rem;

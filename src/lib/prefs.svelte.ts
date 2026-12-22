@@ -91,9 +91,13 @@ export function resolvedLang(): "ru" | "en" {
 export function applyPrefs() {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  root.dataset.theme = resolvedTheme();
+  const resolved = resolvedTheme();
+  root.dataset.theme = resolved;
   root.dataset.editorFont = prefs.font;
   root.lang = resolvedLang();
+  const resolvedLight = resolved === "light";
+  (window as { NotesNative?: { setLightSystemBars?: (light: boolean) => void } })
+    .NotesNative?.setLightSystemBars?.(resolvedLight);
   window.dispatchEvent(new CustomEvent("notes-prefs-changed"));
 }
 

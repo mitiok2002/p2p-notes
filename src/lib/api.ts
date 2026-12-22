@@ -131,6 +131,7 @@ export type VoiceRulesConfig = {
   version: number;
   enabled: boolean;
   clean_fillers: boolean;
+  convert_numbers: boolean;
   keep_raw_transcript: boolean;
   rules: VoiceRule[];
 };
