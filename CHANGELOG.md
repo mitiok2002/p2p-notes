@@ -2,6 +2,27 @@
 
 All notable changes to **Notes P2P** are documented in this file.
 
+## [0.4.0] - 2026-12-22
+
+### Added
+
+- **Spoken Russian Numbers → Digits (Voice ITN):** Offline inverse text normalization in `crates/notes-ai` converts spoken Russian numbers (compound numbers up to millions, ordinals, decimals) to digits during dictation, with a **Numbers as digits** toggle in Settings → Voice (enabled by default).
+- **Windows x64 Release Builds:** Fixed Windows CI packaging (`ort-sys` `copy_dylibs` target directories) so signed NSIS (`.exe`) and MSI (`.msi`) installers are built and published alongside macOS and Android.
+
+### Changed
+
+- **macOS Dock Close & Reopen Behavior:** Clicking the red close button hides the main window to the Dock instead of quitting the app (keeping P2P sync and global voice hotkey active); clicking the Dock icon reopens it, while `Cmd+Q` quits cleanly.
+- **Mobile Swipe & Bottom-Sheet Physics:** Velocity-aware flick dismissal with haptic feedback, asymptotic rubber-banding, mid-snap-back catch, linked backdrop opacity, off-screen row slide + smooth height collapse, and unified swipe visuals across Notes, Tasks, and Vault.
+- **Full Motion & Animation Polish:** Shared easing tokens, targeted `prefers-reduced-motion`, GPU-only keyboard pill / voice waveform / progress bars, interruptible `@starting-style` sheets/dialogs/popovers/toasts, sliding tab-bar pill with bottom scrim, smooth checklist FLIP reorder, and two-phase non-overlapping scroll-linked collapsing headers.
+- **Cleaner Mobile Tasks & Editor Toolbar:** Removed redundant Edit/Delete buttons and heavy due-date pills on mobile quick tasks (replaced with swipe actions and a quiet inline calendar icon), removed redundant `×` close buttons on swipe-to-dismiss mobile bottom sheets, and moved the editor voice recording button to the rightmost side of the toolbar pill.
+- **macOS Target Cleanup:** Dropped legacy Intel (`x86_64-apple-darwin`) CI builds; macOS releases target Apple Silicon (`aarch64`).
+
+### Fixed
+
+- **Android Status & Navigation Bar Contrast:** Synced `WindowInsetsControllerCompat` light/dark system bar icon appearance with the active app theme (Light / Dark / System).
+- **ProseMirror Plain-Text Copy:** Added `clipboardTextSerializer` so copying multi-line notes no longer inserts extra blank lines between lines.
+- **Adjacent Checklist Reorder:** Automatically joins contiguous `taskList` nodes so completed items glide smoothly to the bottom of the list without getting stuck.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added
@@ -67,6 +88,7 @@ Initial MVP release of **Notes P2P**, serverless peer-to-peer notes and encrypte
 - **Encrypted Local Database:** SQLCipher database encryption backed by macOS Keychain (`com.mitiok2002.notesp2p` for Team-ID signed builds, `0600` `db-key.bin` fallback for ad-hoc local builds) and Android Keystore.
 - **Desktop, Android & Headless CLI:** Tauri v2 + Svelte 5 + TipTap app for macOS and Android, native Android plugin (`crates/tauri-plugin-native`), browser mock mode (`npx vite`), and headless TCP CLI (`crates/notes-core/examples/cli.rs`).
 
+[0.4.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mitiok2002/p2p-notes/releases/tag/v0.2.0
