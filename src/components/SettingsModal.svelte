@@ -347,7 +347,9 @@
     }
   }
 
-  function toggleGlobalRuleSwitch(field: "enabled" | "clean_fillers" | "keep_raw_transcript") {
+  function toggleGlobalRuleSwitch(
+    field: "enabled" | "clean_fillers" | "convert_numbers" | "keep_raw_transcript",
+  ) {
     const cfg = voiceState.rulesConfig;
     if (!cfg) return;
     void updateRulesConfig({ ...cfg, [field]: !cfg[field] });
@@ -907,6 +909,26 @@
               aria-checked={rulesCfg.clean_fillers}
               aria-label={t("voice.rules.cleanFillers")}
               onclick={() => toggleGlobalRuleSwitch("clean_fillers")}
+            ></button>
+          </div>
+
+          <div
+            class="flex items-center justify-between gap-3 border-t px-3.5 py-3"
+            class:opacity-55={!rulesCfg.enabled}
+            style="border-color: var(--border)"
+          >
+            <div class="min-w-0">
+              <div class="text-[13.5px] font-medium leading-snug">{t("voice.convertNumbers")}</div>
+              <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">{t("voice.convertNumbersDesc")}</div>
+            </div>
+            <button
+              type="button"
+              class="np-switch"
+              role="switch"
+              disabled={!rulesCfg.enabled}
+              aria-checked={rulesCfg.convert_numbers}
+              aria-label={t("voice.convertNumbers")}
+              onclick={() => toggleGlobalRuleSwitch("convert_numbers")}
             ></button>
           </div>
 

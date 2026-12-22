@@ -154,15 +154,22 @@
   let editorScrollEl: HTMLDivElement | undefined = $state();
   let stickyTitleEl: HTMLButtonElement | undefined = $state();
   let editorScrolled = $state(false);
+  let stickyTitleVisible = $state(false);
   let canvasTapStart: { x: number; y: number } | null = null;
 
   function updateScrollProgress(scrollTop: number) {
-    const p = Math.max(0, Math.min(1, (scrollTop - 10) / 46));
-    const val = p.toFixed(3);
-    stickyTitleEl?.style.setProperty("--title-p", val);
-    host?.style.setProperty("--title-p", val);
+    const h1 =
+      host?.querySelector<HTMLElement>(".ProseMirror > h1:first-child") ??
+      host?.querySelector<HTMLElement>(".ProseMirror > :first-child");
+    const h1H = h1?.offsetHeight || 40;
+    const outP = Math.max(0, Math.min(1, (scrollTop - 4) / Math.max(24, h1H * 0.65)));
+    const inP = Math.max(0, Math.min(1, (scrollTop - h1H * 0.62) / 28));
+    stickyTitleEl?.style.setProperty("--title-in", inP.toFixed(3));
+    host?.style.setProperty("--title-out", outP.toFixed(3));
     const isScrolled = scrollTop > 24;
     if (isScrolled !== editorScrolled) editorScrolled = isScrolled;
+    const isTitleVisible = inP > 0.15;
+    if (isTitleVisible !== stickyTitleVisible) stickyTitleVisible = isTitleVisible;
   }
 
   $effect(() => {
@@ -913,9 +920,9 @@
         bind:this={stickyTitleEl}
         type="button"
         class="editor-sticky-title"
-        class:visible={editorScrolled && Boolean(stickyTitle)}
-        tabindex={editorScrolled && stickyTitle ? 0 : -1}
-        aria-hidden={!(editorScrolled && stickyTitle)}
+        class:visible={stickyTitleVisible && Boolean(stickyTitle)}
+        tabindex={stickyTitleVisible && stickyTitle ? 0 : -1}
+        aria-hidden={!(stickyTitleVisible && stickyTitle)}
         onclick={() => editorScrollEl?.scrollTo({ top: 0, behavior: "smooth" })}
       >
         {stickyTitle}
@@ -1637,21 +1644,8 @@
           tabindex="-1"
           aria-label={t("editor.toolbar")}
         >
-          <!-- 1. Voice (always shown) -->
-          <button
-            type="button"
-            class="pill-icon-btn voice"
-            class:recording={editorRecording}
-            disabled={voiceBusy}
-            aria-label={t("voice.dictateLabel")}
-            title={t("voice.dictateLabel")}
-            onclick={() => void startRecording("editor", vault, handleEditorVoiceResult, { from: "dialog" })}
-          >
-            <Mic size={20} />
-          </button>
-
           {#if editorKeyboardOpen}
-            <!-- 2. Aa Text & Style (editing only) -->
+            <!-- 1. Aa Text & Style (editing only) -->
             <button
               type="button"
               class="pill-icon-btn text-[15px] font-semibold"
@@ -1662,7 +1656,7 @@
               onclick={() => togglePillPopover("style")}
             >Aa</button>
 
-            <!-- 3. Lists popover -->
+            <!-- 2. Lists popover -->
             <button
               type="button"
               class="pill-icon-btn"
@@ -1675,7 +1669,7 @@
               <CircleCheck size={20} />
             </button>
 
-            <!-- 4. Blocks popover -->
+            <!-- 3. Blocks popover -->
             <button
               type="button"
               class="pill-icon-btn"
@@ -1688,7 +1682,7 @@
               <Quote size={19} />
             </button>
 
-            <!-- 5. Insert (+) popover -->
+            <!-- 4. Insert (+) popover -->
             <button
               type="button"
               class="pill-icon-btn"
@@ -1701,7 +1695,7 @@
               <CirclePlus size={20} />
             </button>
 
-            <!-- 6. Hide keyboard -->
+            <!-- 5. Hide keyboard -->
             <button
               type="button"
               class="pill-icon-btn"
@@ -1712,7 +1706,7 @@
               <KeyboardOff size={19} />
             </button>
           {:else}
-            <!-- Pre-edit: 3 buttons (Voice · Checklist · Insert) -->
+            <!-- Pre-edit: 3 buttons (Checklist · Insert · Voice) -->
             <button
               type="button"
               class="pill-icon-btn"
@@ -1736,6 +1730,19 @@
               <CirclePlus size={20} />
             </button>
           {/if}
+
+          <!-- Voice (always shown on the right) -->
+          <button
+            type="button"
+            class="pill-icon-btn voice"
+            class:recording={editorRecording}
+            disabled={voiceBusy}
+            aria-label={t("voice.dictateLabel")}
+            title={t("voice.dictateLabel")}
+            onclick={() => void startRecording("editor", vault, handleEditorVoiceResult, { from: "dialog" })}
+          >
+            <Mic size={20} />
+          </button>
         </div>
       {/if}
     </div>
@@ -2259,9 +2266,9 @@
     -webkit-box-orient: vertical;
     overflow: hidden;
     word-break: break-word;
-    opacity: var(--title-p, 0);
-    transform: translate3d(0, calc((1 - var(--title-p, 0)) * 14px), 0)
-      scale(calc(0.92 + 0.08 * var(--title-p, 0)));
+    opacity: var(--title-in, 0);
+    transform: translate3d(0, calc((1 - var(--title-in, 0)) * 10px), 0)
+      scale(calc(0.94 + 0.06 * var(--title-in, 0)));
     pointer-events: none;
     transition: none;
   }
@@ -2270,8 +2277,8 @@
   }
   .mobile-title-glide :global(.ProseMirror > h1:first-child) {
     transform-origin: left top;
-    opacity: calc(1 - var(--title-p, 0) * 0.75);
-    transform: scale(calc(1 - var(--title-p, 0) * 0.05));
+    opacity: calc(1 - var(--title-out, 0));
+    transform: scale(calc(1 - var(--title-out, 0) * 0.04));
   }
   @media (prefers-reduced-motion: reduce) {
     .editor-sticky-title {

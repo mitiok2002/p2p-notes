@@ -85,6 +85,7 @@
   } = $props();
 
   let narrowRootEl = $state<HTMLElement | null>(null);
+  let largeTitleEl = $state<HTMLHeadingElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let scrolled = $state(false);
   let searchOpen = $state(false);
@@ -105,8 +106,11 @@
   }
 
   function updateScrollProgress(top: number) {
-    const p = Math.max(0, Math.min(1, (top - 8) / 44));
-    narrowRootEl?.style.setProperty("--list-title-p", p.toFixed(3));
+    const h1H = largeTitleEl?.offsetHeight || 40;
+    const outP = Math.max(0, Math.min(1, (top - 4) / Math.max(24, h1H * 0.65)));
+    const inP = Math.max(0, Math.min(1, (top - h1H * 0.62) / 28));
+    narrowRootEl?.style.setProperty("--list-title-out", outP.toFixed(3));
+    narrowRootEl?.style.setProperty("--list-title-in", inP.toFixed(3));
     const isScrolled = top > 24;
     if (isScrolled !== scrolled) scrolled = isScrolled;
   }
@@ -138,6 +142,8 @@
       lastFolderId = cur;
       groupMode = "folder";
       if (scrollEl) scrollEl.scrollTop = 0;
+      narrowRootEl?.style.setProperty("--list-title-out", "0");
+      narrowRootEl?.style.setProperty("--list-title-in", "0");
       scrolled = false;
     }
   });
@@ -446,7 +452,10 @@
     >
       <!-- Large collapsing header -->
       <div class="mb-4 px-0.5">
-        <h1 class="np-list-large-title flex items-center gap-2.5 text-[32px] leading-tight font-bold tracking-tight">
+        <h1
+          bind:this={largeTitleEl}
+          class="np-list-large-title flex items-center gap-2.5 text-[32px] leading-tight font-bold tracking-tight"
+        >
           {#if currentFolder && CurrentFolderIcon}
             <CurrentFolderIcon size={26} style="color: {getFolderColor(currentFolder.color)}" class="shrink-0" />
           {/if}
