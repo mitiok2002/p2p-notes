@@ -800,6 +800,7 @@
         vaultTrash = false;
         vaultSettings = false;
         const id = await api.vaultCreateNote();
+        freshlyCreatedNoteIds.add(id);
         await refreshNotes();
         select(id);
         return;
@@ -807,6 +808,7 @@
       const folder = view.kind === "folder" ? view.id : "";
       if (view.kind === "trash" || view.kind === "devices" || view.kind === "tasks") view = { kind: "all" };
       const id = await api.createNote(folder);
+      freshlyCreatedNoteIds.add(id);
       await refreshNotes();
       openNote(id);
     } catch (e) {
@@ -1097,6 +1099,7 @@
         vaultTrash = false;
         vaultSettings = false;
         id = await api.vaultCreateNote();
+        freshlyCreatedNoteIds.add(id);
       } else {
         let folder = view.kind === "folder" ? view.id : "";
         if (result.structured?.target_folder) {
@@ -1120,6 +1123,7 @@
           view = { kind: "folder", id: folder };
         }
         id = await api.createNote(folder);
+        freshlyCreatedNoteIds.add(id);
       }
 
       await api.setNoteSource(id, "voice", targetVault);
@@ -1154,11 +1158,15 @@
     }
   }
 
+  const freshlyCreatedNoteIds = new Set<string>();
+
   /** Leaving a note that is still empty throws it away instead of cluttering the list. */
   async function leaveNote(id: string, isVault = view.kind === "vault") {
+    if (!freshlyCreatedNoteIds.has(id)) return;
     // let in-flight edits reach the core before judging the note empty
     await new Promise((r) => setTimeout(r, 400));
     if (selected === id) return;
+    freshlyCreatedNoteIds.delete(id);
     const rows = isVault ? api.vaultList(null, false) : api.listNotes(null, null, false, true, null);
     const row = (await rows.catch(() => [] as NoteRow[])).find((n) => n.id === id);
     if (row && !row.title && !row.snippet && !row.has_attachments && row.deleted_at == null) {

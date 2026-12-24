@@ -392,7 +392,10 @@
     insertVoiceResult(session.editor, detail.result, { mode: detail.mode ?? "inline" });
   };
 
+  let mounted = true;
+
   onMount(() => {
+    mounted = true;
     window.addEventListener("notes-voice-insert", onVoiceInsert);
 
     const onFocusIn = (e: FocusEvent) => {
@@ -442,11 +445,18 @@
     (async () => {
       try {
         const snap = await ops.snapshot(id);
-        session = openNote(host, id, snap, onerror, {
+        if (!mounted) return;
+        const nextSession = openNote(host, id, snap, onerror, {
           push: ops.push,
           isVault: vault,
           onLinkClick: openLinkEditor,
         });
+        await nextSession.whenReady;
+        if (!mounted) {
+          nextSession.destroy();
+          return;
+        }
+        session = nextSession;
         session.editor.on("transaction", ({ transaction }) => {
           if (transaction.docChanged) {
             pendingDocTick = true;
@@ -476,11 +486,12 @@
       } catch (e) {
         onerror(e);
       } finally {
-        loading = false;
+        if (mounted) loading = false;
       }
     })();
 
     return () => {
+      mounted = false;
       clearTimeout(focusOutTimer);
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("focusout", onFocusOut);
@@ -490,6 +501,7 @@
     };
   });
   onDestroy(() => {
+    mounted = false;
     sheetsDestroyed = true;
     if (folderDialogEl?.open) folderDialogEl.close();
     if (tagDialogEl?.open) tagDialogEl.close();

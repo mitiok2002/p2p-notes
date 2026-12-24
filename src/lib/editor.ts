@@ -8,12 +8,12 @@ import CodeBlock from "@tiptap/extension-code-block";
 import { TaskItem, TaskList, type TaskItemOptions } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
+import { Plugin, PluginKey, Selection, type Transaction } from "@tiptap/pm/state";
 import { canJoin } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
-import { LoroSyncPlugin, LoroUndoPlugin, canRedo, canUndo, redo, undo } from "loro-prosemirror";
+import { LoroSyncPlugin, LoroUndoPlugin, canRedo, canUndo, loroSyncPluginKey, redo, undo } from "loro-prosemirror";
 import { api, type AttachmentInfo, type ParsedTaskItem, type VoiceResult } from "./api";
 import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
@@ -1664,6 +1664,7 @@ export type OpenNoteOptions = {
 export type NoteSession = {
   editor: Editor;
   doc: LoroDoc;
+  whenReady: Promise<void>;
   importRemote: (data: Uint8Array) => void;
   destroy: () => void;
 };
@@ -1763,6 +1764,17 @@ export function openNote(
       };
     },
   });
+
+  let ready = false;
+  let resolveReady!: () => void;
+  const whenReady = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  const markReady = () => {
+    if (ready) return;
+    ready = true;
+    resolveReady();
+  };
 
   let editor: Editor;
   editor = new Editor({
@@ -1915,6 +1927,21 @@ export function openNote(
     },
   });
 
+  const onInitCheck = ({ transaction }: { transaction: Transaction }) => {
+    if (
+      transaction.getMeta(loroSyncPluginKey)?.type === "update-state" ||
+      Boolean(loroSyncPluginKey.getState(editor.state)?.docSubscription)
+    ) {
+      editor.off("transaction", onInitCheck);
+      markReady();
+    }
+  };
+  if (loroSyncPluginKey.getState(editor.state)?.docSubscription) {
+    markReady();
+  } else {
+    editor.on("transaction", onInitCheck);
+  }
+
   const onSelectionChange = () => {
     touchTap = null;
     if (tapTimer !== null) {
@@ -1933,6 +1960,7 @@ export function openNote(
   return {
     editor,
     doc,
+    whenReady,
     importRemote: (data) => {
       try {
         doc.import(data);
@@ -1941,6 +1969,8 @@ export function openNote(
       }
     },
     destroy: () => {
+      editor.off("transaction", onInitCheck);
+      markReady();
       flushNow();
       document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("visibilitychange", onVisibility);
