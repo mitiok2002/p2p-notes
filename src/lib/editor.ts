@@ -8,12 +8,12 @@ import CodeBlock from "@tiptap/extension-code-block";
 import { TaskItem, TaskList, type TaskItemOptions } from "@tiptap/extension-list";
 import { Placeholder } from "@tiptap/extensions";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, Selection } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, PluginKey, Selection, type Transaction } from "@tiptap/pm/state";
 import { canJoin } from "@tiptap/pm/transform";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { LoroDoc } from "loro-crdt";
-import { LoroSyncPlugin, LoroUndoPlugin, canRedo, canUndo, redo, undo } from "loro-prosemirror";
+import { LoroSyncPlugin, LoroUndoPlugin, canRedo, canUndo, loroSyncPluginKey, redo, undo } from "loro-prosemirror";
 import { api, type AttachmentInfo, type ParsedTaskItem, type VoiceResult } from "./api";
 import { buildMiniCalendarDom } from "./calendar";
 import { formatDueDate, formatSize, t, todayIso } from "./i18n";
@@ -75,6 +75,18 @@ const ICONS = {
     '<rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>',
     12,
   ),
+  externalLink: icon(
+    '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+    16,
+  ),
+  download: icon(
+    '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+    16,
+  ),
+  trash: icon(
+    '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+    16,
+  ),
   play: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
   pause: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>',
 };
@@ -114,7 +126,8 @@ const Attachment = Node.create<{ isVault: boolean }>({
   },
   addNodeView() {
     const isVault = this.options.isVault;
-    return ({ node }) => {
+    return ({ node, getPos, editor }) => {
+      let currentNode = node;
       const a = node.attrs as AttachmentInfo;
       const dom = document.createElement("div");
       dom.className = "attachment";
@@ -127,6 +140,10 @@ const Attachment = Node.create<{ isVault: boolean }>({
       let pdfLoading = false;
       let currentState: "ready" | "missing" | "loading" = "loading";
       let destroyed = false;
+      let imageWrapEl: HTMLDivElement | null = null;
+      let imageOpenBtn: HTMLButtonElement | null = null;
+      let imageDelBtn: HTMLButtonElement | null = null;
+      let onDocClick: ((e: MouseEvent) => void) | null = null;
 
       const isImage = a.mime?.startsWith("image/");
       const isAudio = a.mime?.startsWith("audio/");
@@ -405,11 +422,111 @@ const Attachment = Node.create<{ isVault: boolean }>({
             if (url) URL.revokeObjectURL(url);
             url = URL.createObjectURL(new Blob([data as BlobPart], { type: a.mime }));
             dom.replaceChildren();
+
+            const wrap = document.createElement("div");
+            wrap.className = "attachment-image-wrap";
+            imageWrapEl = wrap;
+
             const img = document.createElement("img");
             img.src = url;
             img.alt = a.name;
             img.className = "attachment-image";
-            dom.append(img);
+
+            if (!isMobile()) {
+              dom.draggable = false;
+              wrap.draggable = false;
+              img.draggable = false;
+              wrap.addEventListener("dragstart", (e) => e.preventDefault());
+              img.addEventListener("dragstart", (e) => e.preventDefault());
+              let dragOrigin: { id: number; x: number; y: number } | null = null;
+              let dragStarted = false;
+              img.addEventListener("pointerdown", (e) => {
+                if (e.button !== 0) return;
+                e.preventDefault();
+                dragOrigin = { id: e.pointerId, x: e.clientX, y: e.clientY };
+                dragStarted = false;
+              });
+              img.addEventListener("pointermove", (e) => {
+                if (!dragOrigin || dragStarted || e.pointerId !== dragOrigin.id) return;
+                if (Math.hypot(e.clientX - dragOrigin.x, e.clientY - dragOrigin.y) > 6) {
+                  dragStarted = true;
+                  void api.dragAttachment(a.hash, a.key, a.name).catch((err) => {
+                    window.dispatchEvent(new CustomEvent("notes-error", { detail: err }));
+                  });
+                }
+              });
+              const resetDrag = () => {
+                dragOrigin = null;
+                dragStarted = false;
+              };
+              img.addEventListener("pointerup", resetDrag);
+              img.addEventListener("pointercancel", resetDrag);
+            }
+
+            const actions = document.createElement("div");
+            actions.className = "attachment-image-actions";
+
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "attachment-img-btn";
+            const openLabel = isMobile() ? t("editor.fileSave") : t("editor.fileOpen");
+            openBtn.innerHTML = isMobile() ? ICONS.download : ICONS.externalLink;
+            openBtn.title = openLabel;
+            openBtn.setAttribute("aria-label", openLabel);
+            openBtn.onclick = async (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              try {
+                if (isMobile()) await saveToDevice(a);
+                else await api.openAttachment(a.hash, a.key, a.name);
+              } catch (err) {
+                window.dispatchEvent(new CustomEvent("notes-error", { detail: err }));
+              }
+            };
+            imageOpenBtn = openBtn;
+            actions.append(openBtn);
+
+            const sep = document.createElement("span");
+            sep.className = "attachment-img-sep";
+            sep.setAttribute("aria-hidden", "true");
+            actions.append(sep);
+
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "attachment-img-btn danger attachment-image-del";
+            const delLabel = t("editor.imageDelete");
+            delBtn.innerHTML = ICONS.trash;
+            delBtn.title = delLabel;
+            delBtn.setAttribute("aria-label", delLabel);
+            delBtn.onclick = (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!editor.isEditable) return;
+              const pos = typeof getPos === "function" ? getPos() : null;
+              if (typeof pos === "number") {
+                editor.commands.deleteRange({ from: pos, to: pos + currentNode.nodeSize });
+              }
+            };
+            imageDelBtn = delBtn;
+            actions.append(delBtn);
+
+            if (isMobile()) {
+              wrap.addEventListener("click", (e) => {
+                if ((e.target as HTMLElement | null)?.closest(".attachment-image-actions")) return;
+                wrap.classList.toggle("selected");
+              });
+              if (!onDocClick) {
+                onDocClick = (e: MouseEvent) => {
+                  if (imageWrapEl && !imageWrapEl.contains(e.target as globalThis.Node)) {
+                    imageWrapEl.classList.remove("selected");
+                  }
+                };
+                document.addEventListener("click", onDocClick);
+              }
+            }
+
+            wrap.append(img, actions);
+            dom.append(wrap);
             currentState = "ready";
           } catch {
             if (!destroyed) renderCard("missing");
@@ -432,7 +549,18 @@ const Attachment = Node.create<{ isVault: boolean }>({
 
       const onPrefs = () => {
         if (isAudio && currentState === "ready" && audioEl) renderAudioCard();
-        else if (!isImage || currentState !== "ready") renderCard(currentState);
+        else if (isImage && currentState === "ready") {
+          if (imageOpenBtn) {
+            const openLabel = isMobile() ? t("editor.fileSave") : t("editor.fileOpen");
+            imageOpenBtn.title = openLabel;
+            imageOpenBtn.setAttribute("aria-label", openLabel);
+          }
+          if (imageDelBtn) {
+            const delLabel = t("editor.imageDelete");
+            imageDelBtn.title = delLabel;
+            imageDelBtn.setAttribute("aria-label", delLabel);
+          }
+        } else renderCard(currentState);
       };
       window.addEventListener("notes-prefs-changed", onPrefs);
 
@@ -441,13 +569,42 @@ const Attachment = Node.create<{ isVault: boolean }>({
       return {
         dom,
         ignoreMutation: () => true,
-        stopEvent: (e: Event) =>
-          (e.type === "click" || e.type === "mousedown" || e.type === "pointerdown") &&
-          Boolean((e.target as HTMLElement | null)?.closest("button, a, .attachment-pdf-text, .audio-track")),
+        stopEvent: (e: Event) => {
+          const target = e.target as HTMLElement | null;
+          if (!isMobile() && e.type === "dragstart" && Boolean(target?.closest(".attachment-image-wrap"))) {
+            return true;
+          }
+          return (
+            (e.type === "click" || e.type === "mousedown" || e.type === "pointerdown") &&
+            Boolean(target?.closest("button, a, .attachment-pdf-text, .audio-track, .attachment-image-actions"))
+          );
+        },
+        update(updatedNode) {
+          if (updatedNode.type !== node.type) return false;
+          const next = updatedNode.attrs as AttachmentInfo;
+          if (
+            next.hash !== a.hash ||
+            next.key !== a.key ||
+            next.name !== a.name ||
+            next.mime !== a.mime ||
+            next.size !== a.size
+          ) {
+            return false;
+          }
+          currentNode = updatedNode;
+          return true;
+        },
         destroy() {
           destroyed = true;
           cancelWait?.();
           cleanupAudio();
+          if (onDocClick) {
+            document.removeEventListener("click", onDocClick);
+            onDocClick = null;
+          }
+          imageWrapEl = null;
+          imageOpenBtn = null;
+          imageDelBtn = null;
           window.removeEventListener("notes-prefs-changed", onPrefs);
           if (url) URL.revokeObjectURL(url);
         },
@@ -830,8 +987,12 @@ function getPendingTaskMoves(editor: Editor): PendingTaskMoves {
   return state;
 }
 
+function canToggleTask(editor: Editor): boolean {
+  return editor.isEditable || editor.view.dom.dataset.checkOnly === "true";
+}
+
 function scheduleTaskMove(editor: Editor, pos: number, expectedChecked: boolean) {
-  if (editor.isDestroyed || !editor.isEditable) return;
+  if (editor.isDestroyed || !canToggleTask(editor)) return;
   const state = getPendingTaskMoves(editor);
   for (let i = state.entries.length - 1; i >= 0; i--) {
     if (state.entries[i].pos === pos) {
@@ -927,7 +1088,7 @@ function findTaskListElement(editor: Editor, listPos: number, itemPos?: number):
 }
 
 function moveTaskItemInList(editor: Editor, itemPos: number, expectedChecked: boolean) {
-  if (editor.isDestroyed || !editor.isEditable) return;
+  if (editor.isDestroyed || !canToggleTask(editor)) return;
   const doc = editor.state.doc;
   if (itemPos < 0 || itemPos >= doc.content.size) return;
   const itemNode = doc.nodeAt(itemPos);
@@ -1121,30 +1282,45 @@ const TaskItemWithDue = TaskItem.extend<TaskItemOptions & { isVault: boolean }>(
       const cbStyle = checkboxWrapper.style as CSSStyleDeclaration & { webkitUserSelect?: string };
       cbStyle.userSelect = "none";
       cbStyle.webkitUserSelect = "none";
+      const toggleChecked = (checked: boolean) => {
+        if (!canToggleTask(editor) || typeof getPos !== "function") return;
+        editor
+          .chain()
+          .command(({ tr }) => {
+            const position = getPos();
+            if (typeof position !== "number") return false;
+            const n = tr.doc.nodeAt(position);
+            if (!n) return false;
+            tr.setNodeMarkup(position, undefined, { ...n.attrs, checked });
+            return true;
+          })
+          .run();
+        if (prefs.moveCompletedTasks) {
+          const pos = getPos();
+          if (typeof pos === "number") scheduleTaskMove(editor, pos, checked);
+        }
+      };
+
       checkbox.type = "checkbox";
       checkbox.addEventListener("mousedown", (event) => event.preventDefault());
       checkbox.addEventListener("change", (event) => {
-        if (!editor.isEditable) {
+        if (!canToggleTask(editor)) {
           checkbox.checked = !checkbox.checked;
           return;
         }
         const checked = (event.target as HTMLInputElement).checked;
-        if (typeof getPos === "function") {
-          editor
-            .chain()
-            .command(({ tr }) => {
-              const position = getPos();
-              if (typeof position !== "number") return false;
-              const n = tr.doc.nodeAt(position);
-              tr.setNodeMarkup(position, undefined, { ...n?.attrs, checked });
-              return true;
-            })
-            .run();
-          if (prefs.moveCompletedTasks) {
-            const pos = getPos();
-            if (typeof pos === "number") scheduleTaskMove(editor, pos, checked);
-          }
+        toggleChecked(checked);
+      });
+      listItem.addEventListener("click", (event) => {
+        if (editor.view.dom.dataset.checkOnly !== "true") return;
+        const target = event.target as HTMLElement | null;
+        if (!target) return;
+        if (checkboxWrapper.contains(target) || (dueBtn && dueBtn.contains(target)) || target.closest("a")) {
+          return;
         }
+        event.preventDefault();
+        event.stopPropagation();
+        toggleChecked(!Boolean(currentNode.attrs.checked));
       });
 
       let dueBtn: HTMLButtonElement | null = null;
@@ -1664,7 +1840,9 @@ export type OpenNoteOptions = {
 export type NoteSession = {
   editor: Editor;
   doc: LoroDoc;
+  whenReady: Promise<void>;
   importRemote: (data: Uint8Array) => void;
+  setCheckOnly: (on: boolean) => void;
   destroy: () => void;
 };
 
@@ -1764,6 +1942,17 @@ export function openNote(
     },
   });
 
+  let ready = false;
+  let resolveReady!: () => void;
+  const whenReady = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  const markReady = () => {
+    if (ready) return;
+    ready = true;
+    resolveReady();
+  };
+
   let editor: Editor;
   editor = new Editor({
     element,
@@ -1792,6 +1981,11 @@ export function openNote(
         beforeinput(view, event) {
           if (event.inputType !== "deleteContentBackward" || !view.editable) return false;
           const { selection } = view.state;
+          if (selection instanceof NodeSelection && selection.node.type.name === "attachment") {
+            event.preventDefault();
+            view.dispatch(view.state.tr.deleteSelection());
+            return true;
+          }
           if (!selection.empty) return false;
           const { $from } = selection;
           if (
@@ -1804,6 +1998,25 @@ export function openNote(
             event.preventDefault();
             editor.commands.liftListItem("taskItem");
             return true;
+          }
+          if ($from.parentOffset === 0 && $from.depth >= 1) {
+            let atStart = true;
+            for (let d = 1; d < $from.depth; d++) {
+              if ($from.index(d) !== 0) {
+                atStart = false;
+                break;
+              }
+            }
+            if (atStart) {
+              const beforePos = $from.before(1);
+              const $b = view.state.doc.resolve(beforePos);
+              const prev = $b.nodeBefore;
+              if (prev && prev.type.name === "attachment") {
+                event.preventDefault();
+                view.dispatch(view.state.tr.delete(beforePos - prev.nodeSize, beforePos));
+                return true;
+              }
+            }
           }
           return false;
         },
@@ -1915,6 +2128,21 @@ export function openNote(
     },
   });
 
+  const onInitCheck = ({ transaction }: { transaction: Transaction }) => {
+    if (
+      transaction.getMeta(loroSyncPluginKey)?.type === "update-state" ||
+      Boolean(loroSyncPluginKey.getState(editor.state)?.docSubscription)
+    ) {
+      editor.off("transaction", onInitCheck);
+      markReady();
+    }
+  };
+  if (loroSyncPluginKey.getState(editor.state)?.docSubscription) {
+    markReady();
+  } else {
+    editor.on("transaction", onInitCheck);
+  }
+
   const onSelectionChange = () => {
     touchTap = null;
     if (tapTimer !== null) {
@@ -1933,6 +2161,7 @@ export function openNote(
   return {
     editor,
     doc,
+    whenReady,
     importRemote: (data) => {
       try {
         doc.import(data);
@@ -1940,7 +2169,12 @@ export function openNote(
         onError(e);
       }
     },
+    setCheckOnly: (on) => {
+      editor.view.dom.dataset.checkOnly = on ? "true" : "false";
+    },
     destroy: () => {
+      editor.off("transaction", onInitCheck);
+      markReady();
       flushNow();
       document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("visibilitychange", onVisibility);

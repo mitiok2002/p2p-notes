@@ -40,6 +40,8 @@
     setFont,
     setLang,
     setMoveCompletedTasks,
+    setHideCompletedByDefault,
+    setSuggestTrashCompletedList,
     setTheme,
     setVoiceAutoStop,
     setVoiceHotkey,
@@ -706,6 +708,40 @@
             aria-checked={prefs.moveCompletedTasks}
             aria-label={t("settings.moveCompletedTasks")}
             onclick={() => setMoveCompletedTasks(!prefs.moveCompletedTasks)}
+          ></button>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 border-t px-3.5 py-3" style="border-color: var(--border)">
+          <div class="min-w-0">
+            <div class="text-[13.5px] font-medium leading-snug">{t("settings.hideCompletedByDefault")}</div>
+            <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">
+              {t("settings.hideCompletedByDefaultDesc")}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="np-switch"
+            role="switch"
+            aria-checked={prefs.hideCompletedByDefault}
+            aria-label={t("settings.hideCompletedByDefault")}
+            onclick={() => setHideCompletedByDefault(!prefs.hideCompletedByDefault)}
+          ></button>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 border-t px-3.5 py-3" style="border-color: var(--border)">
+          <div class="min-w-0">
+            <div class="text-[13.5px] font-medium leading-snug">{t("settings.suggestTrashCompletedList")}</div>
+            <div class="mt-0.5 text-xs" style="color: var(--fg-dim)">
+              {t("settings.suggestTrashCompletedListDesc")}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="np-switch"
+            role="switch"
+            aria-checked={prefs.suggestTrashCompletedList}
+            aria-label={t("settings.suggestTrashCompletedList")}
+            onclick={() => setSuggestTrashCompletedList(!prefs.suggestTrashCompletedList)}
           ></button>
         </div>
       </div>

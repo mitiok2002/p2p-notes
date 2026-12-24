@@ -384,6 +384,58 @@ fn open_attachment(app: tauri::AppHandle, s: State<'_, AppState>, hash: String, 
         .map_err(err)
 }
 
+#[tauri::command]
+fn drag_attachment(
+    window: tauri::WebviewWindow,
+    s: State<'_, AppState>,
+    hash: String,
+    key: String,
+    name: String,
+) -> R<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let path = s.core.export_attachment(&hash, &key, &name).map_err(err)?;
+        let win = window.clone();
+        window
+            .run_on_main_thread(move || {
+                // `drag` v2.2.0 panics on macOS if `Image::File` cannot be decoded by NSImage
+                // (e.g. .txt, .zip, .docx) and does not resize large images, so always pass the
+                // bundled 32x32 PNG icon as `Image::Raw`.
+                let preview = drag::Image::Raw(include_bytes!("../icons/32x32.png").to_vec());
+                let item = drag::DragItem::Files(vec![path]);
+                let options = drag::Options::default();
+                #[cfg(any(
+                    target_os = "linux",
+                    target_os = "dragonfly",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd"
+                ))]
+                let res = win.gtk_window().map_err(err).and_then(|gtk_win| {
+                    drag::start_drag(&gtk_win, item, preview, |_, _| {}, options).map_err(err)
+                });
+                #[cfg(not(any(
+                    target_os = "linux",
+                    target_os = "dragonfly",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd"
+                )))]
+                let res = drag::start_drag(&win, item, preview, |_, _| {}, options).map_err(err);
+                if let Err(e) = res {
+                    tracing::warn!("drag_attachment failed: {e}");
+                }
+            })
+            .map_err(err)?;
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (window, s, hash, key, name);
+        Ok(())
+    }
+}
+
 // ------------------------------------------------------------------------------ vault
 
 /// Runs blocking core work (Argon2id, file I/O, system dialogs) off the async runtime.
@@ -933,6 +985,7 @@ pub fn run() {
             has_attachment,
             want_attachment,
             open_attachment,
+            drag_attachment,
             vault_status,
             vault_create,
             vault_regenerate_recovery,

@@ -27,6 +27,8 @@
     Mic,
     MoreVertical,
     Paperclip,
+    Pencil,
+    PencilOff,
     Pin,
     PinOff,
     Plus,
@@ -150,7 +152,13 @@
   let pendingSelTick = false;
   let tickQueued = false;
   let lastRemote = 0;
-  let hideCompleted = $state(false);
+  let hideCompleted = $state(prefs.hideCompletedByDefault);
+  let checkOnly = $state(false);
+  let allCompletedPromptOpen = $state(false);
+  let prevAllCompleted: boolean | null = null;
+  let allCompletedTimer: ReturnType<typeof setTimeout> | null = null;
+  let allCompletedDialogEl: HTMLDialogElement | undefined = $state();
+  let keepBtn: HTMLButtonElement | undefined = $state();
   let editorScrollEl: HTMLDivElement | undefined = $state();
   let stickyTitleEl: HTMLButtonElement | undefined = $state();
   let editorScrolled = $state(false);
@@ -359,16 +367,22 @@
     currentFolder?.name ?? t("editor.noFolder"),
   );
 
-  // Count checked taskItems in live doc
-  const completedCount = $derived.by(() => {
+  // Count total & checked taskItems in live doc in a single pass
+  const taskCounts = $derived.by(() => {
     docTick;
-    if (!session) return 0;
-    let count = 0;
+    if (!session) return { total: 0, completed: 0 };
+    let total = 0;
+    let completed = 0;
     session.editor.state.doc.descendants((node) => {
-      if (node.type.name === "taskItem" && node.attrs.checked) count++;
+      if (node.type.name === "taskItem") {
+        total++;
+        if (node.attrs.checked) completed++;
+      }
     });
-    return count;
+    return { total, completed };
   });
+  const totalTasksCount = $derived(taskCounts.total);
+  const completedCount = $derived(taskCounts.completed);
 
   $effect(() => {
     session;
@@ -392,7 +406,10 @@
     insertVoiceResult(session.editor, detail.result, { mode: detail.mode ?? "inline" });
   };
 
+  let mounted = true;
+
   onMount(() => {
+    mounted = true;
     window.addEventListener("notes-voice-insert", onVoiceInsert);
 
     const onFocusIn = (e: FocusEvent) => {
@@ -442,11 +459,18 @@
     (async () => {
       try {
         const snap = await ops.snapshot(id);
-        session = openNote(host, id, snap, onerror, {
+        if (!mounted) return;
+        const nextSession = openNote(host, id, snap, onerror, {
           push: ops.push,
           isVault: vault,
           onLinkClick: openLinkEditor,
         });
+        await nextSession.whenReady;
+        if (!mounted) {
+          nextSession.destroy();
+          return;
+        }
+        session = nextSession;
         session.editor.on("transaction", ({ transaction }) => {
           if (transaction.docChanged) {
             pendingDocTick = true;
@@ -471,16 +495,21 @@
             });
           }
         });
-        if (session.editor.isEditable !== !inTrash) session.editor.setEditable(!inTrash);
-        if (!row?.title && !inTrash && !pendingVoice) session.editor.commands.focus("end");
+        const locked = checkOnly && !inTrash;
+        nextSession.setCheckOnly(locked);
+        if (nextSession.editor.isEditable !== (!inTrash && !locked)) {
+          nextSession.editor.setEditable(!inTrash && !locked);
+        }
+        if (!row?.title && !inTrash && !locked && !pendingVoice) nextSession.editor.commands.focus("end");
       } catch (e) {
         onerror(e);
       } finally {
-        loading = false;
+        if (mounted) loading = false;
       }
     })();
 
     return () => {
+      mounted = false;
       clearTimeout(focusOutTimer);
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("focusout", onFocusOut);
@@ -490,9 +519,15 @@
     };
   });
   onDestroy(() => {
+    mounted = false;
     sheetsDestroyed = true;
+    if (allCompletedTimer) {
+      clearTimeout(allCompletedTimer);
+      allCompletedTimer = null;
+    }
     if (folderDialogEl?.open) folderDialogEl.close();
     if (tagDialogEl?.open) tagDialogEl.close();
+    if (allCompletedDialogEl?.open) allCompletedDialogEl.close();
     clearTimeout(focusOutTimer);
     window.removeEventListener("notes-voice-insert", onVoiceInsert);
     session?.destroy();
@@ -514,16 +549,81 @@
     }
   });
   $effect(() => {
-    id;
+    void id;
     tagPickerOpen = false;
     tagInput = "";
     folderPickerOpen = false;
     activePillPopover = null;
+    checkOnly = false;
+    hideCompleted = prefs.hideCompletedByDefault;
+    allCompletedPromptOpen = false;
+    prevAllCompleted = null;
+    if (allCompletedTimer) {
+      clearTimeout(allCompletedTimer);
+      allCompletedTimer = null;
+    }
     closeNoteMenu();
   });
   $effect(() => {
-    if (session && session.editor.isEditable !== !inTrash) {
-      session.editor.setEditable(!inTrash);
+    if (!session) return;
+    if (inTrash && checkOnly) {
+      checkOnly = false;
+    }
+    const locked = checkOnly && !inTrash;
+    session.setCheckOnly(locked);
+    const editable = !inTrash && !locked;
+    if (session.editor.isEditable !== editable) {
+      session.editor.setEditable(editable);
+    }
+    if (locked) {
+      const active = document.activeElement as HTMLElement | null;
+      if (active?.closest(".note-editor")) {
+        active.blur();
+      }
+      activePillPopover = null;
+    }
+  });
+  $effect(() => {
+    if (loading || !session || inTrash) {
+      if (allCompletedTimer) {
+        clearTimeout(allCompletedTimer);
+        allCompletedTimer = null;
+      }
+      if (inTrash) allCompletedPromptOpen = false;
+      return;
+    }
+    const allDone = totalTasksCount > 0 && completedCount === totalTasksCount;
+    if (prevAllCompleted === null) {
+      prevAllCompleted = allDone;
+      return;
+    }
+    if (!prevAllCompleted && allDone && prefs.suggestTrashCompletedList) {
+      if (allCompletedTimer) clearTimeout(allCompletedTimer);
+      allCompletedTimer = setTimeout(() => {
+        allCompletedTimer = null;
+        if (!sheetsDestroyed && !inTrash && totalTasksCount > 0 && completedCount === totalTasksCount) {
+          allCompletedPromptOpen = true;
+        }
+      }, 350);
+    } else if (!allDone) {
+      if (allCompletedTimer) {
+        clearTimeout(allCompletedTimer);
+        allCompletedTimer = null;
+      }
+      allCompletedPromptOpen = false;
+    }
+    prevAllCompleted = allDone;
+  });
+  $effect(() => {
+    if (!allCompletedDialogEl) return;
+    if (allCompletedPromptOpen) {
+      allCompletedDialogEl.setAttribute("closedby", "closerequest");
+      if (!allCompletedDialogEl.open) allCompletedDialogEl.showModal();
+      queueMicrotask(() => {
+        if (allCompletedPromptOpen && keepBtn?.isConnected) keepBtn.focus();
+      });
+    } else if (allCompletedDialogEl.open) {
+      allCompletedDialogEl.close();
     }
   });
 
@@ -544,7 +644,7 @@
   function handleCanvasClick(e: MouseEvent) {
     const start = canvasTapStart;
     canvasTapStart = null;
-    if (!start || !session || inTrash) return;
+    if (!start || !session || inTrash || checkOnly) return;
     if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) return;
 
     const editorEl = host?.querySelector(".note-editor") as HTMLElement | null;
@@ -935,7 +1035,7 @@
           if ((e.target as HTMLElement).closest("button")) e.preventDefault();
         }}
       >
-        {#if !inTrash && editorKeyboardOpen}
+        {#if !inTrash && !checkOnly && editorKeyboardOpen}
           <div class="editor-ur-capsule" role="group" aria-label={t("editor.toolbar")}>
             <button
               type="button"
@@ -958,6 +1058,24 @@
               <Redo2 size={16} />
             </button>
           </div>
+        {/if}
+
+        {#if totalTasksCount > 0 && !inTrash}
+          <button
+            type="button"
+            class="np-circle-btn"
+            class:check-only-active={checkOnly}
+            aria-pressed={checkOnly}
+            aria-label={checkOnly ? t("editor.editMode") : t("editor.checkOnlyMode")}
+            title={checkOnly ? t("editor.editMode") : t("editor.checkOnlyMode")}
+            onclick={() => (checkOnly = !checkOnly)}
+          >
+            {#if checkOnly}
+              <PencilOff size={18} />
+            {:else}
+              <Pencil size={18} />
+            {/if}
+          </button>
         {/if}
 
         {#if inTrash || row}
@@ -1139,6 +1257,23 @@
           <Trash2 size={16} />
         </button>
       {:else if row}
+        {#if totalTasksCount > 0 && !inTrash}
+          <button
+            type="button"
+            class="check-only-desk-btn mr-0.5 shrink-0"
+            class:active={checkOnly}
+            aria-pressed={checkOnly}
+            aria-label={checkOnly ? t("editor.editMode") : t("editor.checkOnlyMode")}
+            title={checkOnly ? t("editor.editMode") : t("editor.checkOnlyMode")}
+            onclick={() => (checkOnly = !checkOnly)}
+          >
+            {#if checkOnly}
+              <PencilOff size={16} />
+            {:else}
+              <Pencil size={16} />
+            {/if}
+          </button>
+        {/if}
         {#if !vault}
           <label class="tb relative shrink-0" title={t("editor.moveToFolder")}>
             <FolderInput size={17} />
@@ -1200,9 +1335,11 @@
     <div
       class="mx-auto max-w-[72ch] px-6 pt-4 sm:px-10"
       style={narrow && !inTrash
-        ? editorKeyboardOpen
+        ? editorKeyboardOpen && !checkOnly
           ? "padding-bottom: 24px;"
-          : "padding-bottom: calc(var(--safe-bottom) + 96px);"
+          : checkOnly
+            ? "padding-bottom: calc(var(--safe-bottom) + 32px);"
+            : "padding-bottom: calc(var(--safe-bottom) + 96px);"
         : undefined}
     >
       {#if row && (inTrash || completedCount > 0)}
@@ -1242,7 +1379,7 @@
   <!-- Footer: Folder chip + Tags + Aa Settings button -->
   {#if (!narrow || !editorKeyboardOpen) && ((!vault && row) || (row && !inTrash) || (!narrow && onopenSettings))}
     <footer
-      class="{narrow && !inTrash ? 'pb-[calc(5.25rem+var(--safe-bottom))]' : 'safe-bottom'} flex flex-wrap items-center gap-2 border-t px-4 pt-2 text-xs"
+      class="{narrow && !inTrash && !checkOnly ? 'pb-[calc(5.25rem+var(--safe-bottom))]' : 'safe-bottom'} flex flex-wrap items-center gap-2 border-t px-4 pt-2 text-xs"
       style="border-color: var(--border); background: var(--bg-list)"
     >
       {#if !vault && row}
@@ -1400,11 +1537,15 @@
 
   {#if narrow && !inTrash}
     {@const editorVoiceActive = voiceState.target === "editor" && voiceState.status !== "idle"}
+    {@const pillHidden = checkOnly && !editorVoiceActive}
     <!-- Floating frosted pill + anchored popovers + in-place VoiceHud -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="mobile-pill-anchor pointer-events-none absolute inset-x-3 z-40 flex flex-col items-center"
-      style="bottom: calc(var(--safe-bottom) + 12px); transform: translate3d(0, calc(-1 * max(0px, var(--ime-bottom, 0px) - var(--safe-bottom))), 0); transition: transform 180ms var(--ease-out);"
+      class:pill-hidden={pillHidden}
+      inert={pillHidden ? true : undefined}
+      aria-hidden={pillHidden ? true : undefined}
+      style="bottom: calc(var(--safe-bottom) + 12px); transform: translate3d(0, {pillHidden ? '18px' : 'calc(-1 * max(0px, var(--ime-bottom, 0px) - var(--safe-bottom)))'}, 0); opacity: {pillHidden ? 0 : 1}; transition: transform 180ms var(--ease-out), opacity 160ms var(--ease-out);"
       onmousedown={(e) => {
         if ((e.target as HTMLElement).closest("button")) e.preventDefault();
       }}
@@ -2069,6 +2210,80 @@
   </ModalDialog>
 {/if}
 
+{#snippet allCompletedContent()}
+  {#if narrow}
+    <div class="flex shrink-0 justify-center pt-2.5 pb-1" style="background: var(--bg-elevated);">
+      <span class="h-1 w-10 rounded-full opacity-35" style="background: var(--fg-dim);" aria-hidden="true"></span>
+    </div>
+  {/if}
+  <div
+    class={narrow ? "px-5 pt-2" : ""}
+    style={narrow ? "background: var(--bg-elevated); padding-bottom: calc(1.25rem + var(--safe-bottom));" : undefined}
+  >
+    <h3 id="all-completed-title" class="text-base font-semibold">{t("editor.allCompletedTitle")}</h3>
+    <p class="mt-1.5 text-sm leading-relaxed" style="color: var(--fg-dim)">
+      {t("editor.allCompletedMessage", { title: row?.title || t("common.untitled") })}
+    </p>
+    <div class="mt-5 flex items-center gap-2.5">
+      <button
+        bind:this={keepBtn}
+        type="button"
+        class="flex-1 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors hover:opacity-90"
+        style="border-color: var(--border); background: var(--bg); color: var(--fg)"
+        onclick={() => (allCompletedPromptOpen = false)}
+      >
+        {t("editor.keepNote")}
+      </button>
+      <button
+        type="button"
+        class="flex-1 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition-opacity hover:opacity-90"
+        style="background: var(--danger-solid); color: var(--danger-fg)"
+        onclick={() => {
+          allCompletedPromptOpen = false;
+          if (allCompletedDialogEl?.open) allCompletedDialogEl.close();
+          void run(() => ops.remove(id), true);
+        }}
+      >
+        {t("editor.moveToTrash")}
+      </button>
+    </div>
+  </div>
+{/snippet}
+
+{#if narrow}
+  <dialog
+    bind:this={allCompletedDialogEl}
+    class="np-dialog np-dialog-sheet np-sheet-light-backdrop"
+    aria-labelledby="all-completed-title"
+    use:sheetSwipe={() => (allCompletedPromptOpen = false)}
+    oncancel={(e) => {
+      e.preventDefault();
+      allCompletedPromptOpen = false;
+    }}
+    onclose={() => {
+      if (!sheetsDestroyed) allCompletedPromptOpen = false;
+    }}
+  >
+    {@render allCompletedContent()}
+  </dialog>
+{:else}
+  <dialog
+    bind:this={allCompletedDialogEl}
+    class="np-dialog np-sheet-light-backdrop"
+    style="max-width: 380px;"
+    aria-labelledby="all-completed-title"
+    oncancel={(e) => {
+      e.preventDefault();
+      allCompletedPromptOpen = false;
+    }}
+    onclose={() => {
+      if (!sheetsDestroyed) allCompletedPromptOpen = false;
+    }}
+  >
+    {@render allCompletedContent()}
+  </dialog>
+{/if}
+
 <style>
   .tb {
     display: inline-flex;
@@ -2316,5 +2531,34 @@
   }
   .editor-ur-btn:disabled {
     opacity: 0.35;
+  }
+  .np-circle-btn.check-only-active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent), var(--np-btn-shadow);
+  }
+  .check-only-desk-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 9999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg-dim);
+    border: 1px solid transparent;
+    transition: background 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+    touch-action: manipulation;
+  }
+  .check-only-desk-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+  .check-only-desk-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  }
+  .mobile-pill-anchor.pill-hidden :global(button) {
+    pointer-events: none;
   }
 </style>

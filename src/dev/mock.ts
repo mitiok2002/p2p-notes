@@ -1120,6 +1120,8 @@ mockIPC(async (cmd, args: any) => {
       return blobs.get(args.hash)!.buffer;
     case "has_attachment":
       return blobs.has(args.hash);
+    case "drag_attachment":
+      return null;
 
     case "vault_status":
       return { ...vault };
