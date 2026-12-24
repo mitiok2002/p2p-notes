@@ -2,6 +2,20 @@
 
 All notable changes to **Notes P2P** are documented in this file.
 
+## [0.4.9] - 2026-12-24
+
+### Added
+
+- **Checklist-Only Mode:** Header toggle (`Pencil` / `PencilOff` with subtle translucent accent tint when locked) on notes with checklists disables text editing and the mobile keyboard so tapping anywhere on a row checks/unchecks items one-handed.
+- **Native Desktop Image Drag-Out:** Drag attached images directly from a note into other apps (Telegram, Finder, Mail, browser) on macOS and Windows via native OS drag (`drag_attachment`).
+- **Completed List Settings & Trash Prompt:** Added **Hide completed items by default** (default off) and **Suggest trashing completed lists** (default on) in Settings → Editor. Checking the last unchecked item opens a blocking bottom sheet with a light translucent backdrop offering to keep the note or move it to Trash.
+- **Image Action Pill:** Compact frosted icon pill (`ExternalLink` / `Download` + `Trash2`) on attached images — hover on desktop, tap on mobile.
+
+### Fixed
+
+- **Voice Append Race Condition:** `NoteSession` now awaits `LoroSyncPlugin` hydration (`whenReady`) before applying pending voice append rules (`append_last` / `append_matching`), preventing overwrites of existing notes; `leaveNote()` auto-purge is now restricted strictly to freshly created empty notes.
+- **Android Image Deletion:** Added direct ProseMirror `deleteRange` via the image pill button and fixed `beforeinput` `Backspace` handling for selected or preceding `attachment` nodes on Android soft keyboards.
+
 ## [0.4.0] - 2026-12-22
 
 ### Added
@@ -88,6 +102,7 @@ Initial MVP release of **Notes P2P**, serverless peer-to-peer notes and encrypte
 - **Encrypted Local Database:** SQLCipher database encryption backed by macOS Keychain (`com.mitiok2002.notesp2p` for Team-ID signed builds, `0600` `db-key.bin` fallback for ad-hoc local builds) and Android Keystore.
 - **Desktop, Android & Headless CLI:** Tauri v2 + Svelte 5 + TipTap app for macOS and Android, native Android plugin (`crates/tauri-plugin-native`), browser mock mode (`npx vite`), and headless TCP CLI (`crates/notes-core/examples/cli.rs`).
 
+[0.4.9]: https://github.com/mitiok2002/p2p-notes/compare/v0.4.0...v0.4.9
 [0.4.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.0...v0.2.1
