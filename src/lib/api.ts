@@ -306,6 +306,8 @@ export const api = {
   wantAttachment: (hash: string) => invoke("want_attachment", { hash }),
   openAttachment: (hash: string, key: string, name: string) =>
     invoke("open_attachment", { hash, key, name }),
+  dragAttachment: (hash: string, key: string, name: string) =>
+    invoke<void>("drag_attachment", { hash, key, name }),
 
   vaultStatus: () => invoke<VaultStatus>("vault_status"),
   vaultCreate: (password: string, words: 12 | 24 = 12) => invoke<string>("vault_create", { password, words }),

@@ -12,6 +12,8 @@ export {
   setVoiceAutoStop,
   setVoiceSaveAudio,
   setMoveCompletedTasks,
+  setHideCompletedByDefault,
+  setSuggestTrashCompletedList,
   initPrefs,
   type ThemePref,
   type FontPref,

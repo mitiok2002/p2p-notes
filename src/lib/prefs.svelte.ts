@@ -13,6 +13,8 @@ export type PrefsState = {
   voiceAutoStop: boolean;
   voiceSaveAudio: boolean;
   moveCompletedTasks: boolean;
+  hideCompletedByDefault: boolean;
+  suggestTrashCompletedList: boolean;
 };
 
 const STORAGE_KEY = "notes-p2p-prefs";
@@ -28,6 +30,8 @@ function loadStored(): PrefsState {
     voiceAutoStop: true,
     voiceSaveAudio: false,
     moveCompletedTasks: true,
+    hideCompletedByDefault: false,
+    suggestTrashCompletedList: true,
   };
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -43,6 +47,9 @@ function loadStored(): PrefsState {
       voiceAutoStop: typeof parsed.voiceAutoStop === "boolean" ? parsed.voiceAutoStop : true,
       voiceSaveAudio: typeof parsed.voiceSaveAudio === "boolean" ? parsed.voiceSaveAudio : false,
       moveCompletedTasks: typeof parsed.moveCompletedTasks === "boolean" ? parsed.moveCompletedTasks : true,
+      hideCompletedByDefault: typeof parsed.hideCompletedByDefault === "boolean" ? parsed.hideCompletedByDefault : false,
+      suggestTrashCompletedList:
+        typeof parsed.suggestTrashCompletedList === "boolean" ? parsed.suggestTrashCompletedList : true,
     };
   } catch {
     return defaults;
@@ -63,6 +70,8 @@ function saveStored(p: PrefsState) {
         voiceAutoStop: p.voiceAutoStop,
         voiceSaveAudio: p.voiceSaveAudio,
         moveCompletedTasks: p.moveCompletedTasks,
+        hideCompletedByDefault: p.hideCompletedByDefault,
+        suggestTrashCompletedList: p.suggestTrashCompletedList,
       }),
     );
   } catch {
@@ -146,6 +155,16 @@ export function setVoiceSaveAudio(on: boolean) {
 
 export function setMoveCompletedTasks(on: boolean) {
   prefs.moveCompletedTasks = on;
+  saveStored(prefs);
+}
+
+export function setHideCompletedByDefault(on: boolean) {
+  prefs.hideCompletedByDefault = on;
+  saveStored(prefs);
+}
+
+export function setSuggestTrashCompletedList(on: boolean) {
+  prefs.suggestTrashCompletedList = on;
   saveStored(prefs);
 }
 

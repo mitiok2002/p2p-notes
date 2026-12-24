@@ -339,6 +339,10 @@ dialog.np-dialog.np-dialog-sheet[open]::backdrop {
     overlay 340ms allow-discrete,
     display 340ms allow-discrete;
 }
+dialog.np-dialog.np-sheet-light-backdrop[open]::backdrop,
+dialog.np-dialog.np-dialog-sheet.np-sheet-light-backdrop[open]::backdrop {
+  background: rgba(15, 23, 42, 0.26);
+}
 dialog.np-dialog.np-dialog-sheet[data-sheet-dragging="true"]::backdrop {
   transition: none;
 }
@@ -876,6 +880,25 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
 .note-editor.hide-completed-tasks li[data-type="taskItem"][data-checked="true"] {
   display: none;
 }
+.note-editor[data-check-only="true"] {
+  caret-color: transparent;
+}
+.note-editor[data-check-only="true"] li[data-type="taskItem"] {
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  border-radius: 8px;
+  padding: 0.18em 0.35em;
+  margin-left: -0.35em;
+  margin-right: -0.35em;
+  transition: background 120ms var(--ease-out);
+}
+.note-editor[data-check-only="true"] li[data-type="taskItem"]:hover {
+  background: var(--bg-hover);
+}
+.note-editor[data-check-only="true"] li[data-type="taskItem"]:active {
+  background: var(--accent-soft);
+}
 
 /* interactive task item due pill */
 .task-due-btn {
@@ -952,6 +975,76 @@ dialog.np-dialog.np-dialog-sheet:not([open]) {
   max-height: 480px;
   border-radius: 8px;
   display: block;
+}
+.attachment-image-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  border-radius: 8px;
+}
+.attachment-image-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--np-bg-frost);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  box-shadow: var(--np-btn-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, -2px, 0);
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.attachment-image-wrap:hover .attachment-image-actions,
+.attachment-image-wrap:focus-within .attachment-image-actions,
+.attachment-image-wrap.selected .attachment-image-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+}
+.attachment-img-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--fg);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  transition: background 120ms var(--ease-out), color 120ms var(--ease-out), transform 120ms var(--ease-out);
+}
+.attachment-img-btn:hover {
+  background: var(--bg-hover);
+}
+.attachment-img-btn:active {
+  transform: scale(0.92);
+}
+.attachment-img-btn.danger:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.attachment-img-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+.note-editor[contenteditable="false"] .attachment-image-del,
+.note-editor[contenteditable="false"] .attachment-img-sep,
+.note-editor[data-check-only="true"] .attachment-image-del,
+.note-editor[data-check-only="true"] .attachment-img-sep {
+  display: none;
 }
 .attachment-card {
   display: flex;
