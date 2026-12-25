@@ -13,6 +13,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 function parseArgs(argv) {
   const opts = {
     quick: false,
+    skipStatic: false,
     fps: 30,
     outDir: path.join(REPO_ROOT, 'docs', 'assets'),
   };
@@ -21,6 +22,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--quick') {
       opts.quick = true;
+    } else if (arg === '--skip-static') {
+      opts.skipStatic = true;
     } else if (arg === '--fps') {
       const val = Number(argv[++i]);
       if (!Number.isFinite(val) || val <= 0 || val > 120) {
@@ -30,7 +33,7 @@ function parseArgs(argv) {
     } else if (arg === '--out-dir') {
       opts.outDir = path.resolve(argv[++i]);
     } else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: render-promo.mjs [--quick] [--fps <n>] [--out-dir <dir>]');
+      console.log('Usage: render-promo.mjs [--quick] [--skip-static] [--fps <n>] [--out-dir <dir>]');
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
@@ -219,8 +222,8 @@ function encodeGifWithLimit(framesPattern, fps, palettePath, outGifPath, maxByte
     { scale: 800, gifFps: 15, colors: 112 },
     { scale: 760, gifFps: 12, colors: 96 },
     { scale: 680, gifFps: 12, colors: 80 },
-    { scale: 640, gifFps: 10, colors: 64 },
   ];
+  const results = [];
 
   for (const cfg of attempts) {
     runFfmpeg([
@@ -246,14 +249,16 @@ function encodeGifWithLimit(framesPattern, fps, palettePath, outGifPath, maxByte
       outGifPath,
     ]);
     const size = fs.statSync(outGifPath).size;
-    console.log(
-      `GIF attempt (scale=${cfg.scale}, fps=${cfg.gifFps}, colors=${cfg.colors}): ${(size / (1024 * 1024)).toFixed(2)} MB`,
-    );
+    const summary = `scale=${cfg.scale}, fps=${cfg.gifFps}, colors=${cfg.colors}: ${(size / (1024 * 1024)).toFixed(2)} MB (${size} bytes)`;
+    results.push(summary);
+    console.log(`GIF attempt (${summary})`);
     if (size <= maxBytes) {
-      return;
+      return size;
     }
   }
-  throw new Error(`Could not compress demo.gif below ${(maxBytes / (1024 * 1024)).toFixed(2)} MB`);
+  throw new Error(
+    `demo.gif exceeded ${(maxBytes / (1024 * 1024)).toFixed(2)} MB across all attempts:\n  - ${results.join('\n  - ')}`,
+  );
 }
 
 async function main() {
@@ -266,10 +271,12 @@ async function main() {
   fs.mkdirSync(readmeOutDir, { recursive: true });
   fs.mkdirSync(promoOutDir, { recursive: true });
 
-  // 1. Render 192x192 logo.png via ffmpeg
-  const logoPath = path.join(readmeOutDir, 'logo.png');
-  runFfmpeg(['-y', '-i', iconPngPath, '-vf', 'scale=192:192:flags=lanczos', logoPath]);
-  console.log(`Generated ${logoPath}`);
+  // 1. Render 192x192 logo.png via ffmpeg (unless --skip-static)
+  if (!opts.skipStatic) {
+    const logoPath = path.join(readmeOutDir, 'logo.png');
+    runFfmpeg(['-y', '-i', iconPngPath, '-vf', 'scale=192:192:flags=lanczos', logoPath]);
+    console.log(`Generated ${logoPath}`);
+  }
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-p2p-promo-'));
   const chromeProfileDir = path.join(tmpRoot, 'chrome-profile');
@@ -307,23 +314,25 @@ async function main() {
     })()`);
     console.log(`Stage ready: ${readyInfo.images} images decoded, ${readyInfo.fontsLoaded} web fonts loaded`);
 
-    // 2. Render 3 static README panels at 960x624
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: 960,
-      height: 624,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
+    // 2. Render 3 static README panels at 960x624 (unless --skip-static)
+    if (!opts.skipStatic) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 960,
+        height: 624,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
 
-    for (const card of ['sync', 'voice', 'vault']) {
-      await cdp.eval(`window.renderStaticCard(${JSON.stringify(card)})`);
-      const outPath = path.join(readmeOutDir, `panel-${card}.png`);
-      await capturePng(cdp, outPath);
-      console.log(`Generated ${outPath}`);
+      for (const card of ['sync', 'voice', 'vault']) {
+        await cdp.eval(`window.renderStaticCard(${JSON.stringify(card)})`);
+        const outPath = path.join(readmeOutDir, `panel-${card}.png`);
+        await capturePng(cdp, outPath);
+        console.log(`Generated ${outPath}`);
+      }
     }
 
     if (!opts.quick) {
-      // 3. Render full 22s animation frames at 1280x720
+      // 3. Render full 25s animation frames at 1280x720
       await cdp.send('Emulation.setDeviceMetricsOverride', {
         width: 1280,
         height: 720,
@@ -331,7 +340,7 @@ async function main() {
         mobile: false,
       });
 
-      const durationSec = 22;
+      const durationSec = 25;
       const totalFrames = Math.round(durationSec * opts.fps);
       console.log(`Rendering ${totalFrames} frames at ${opts.fps} fps...`);
 
@@ -340,7 +349,7 @@ async function main() {
         await cdp.eval(`window.renderAt(${t.toFixed(5)})`);
         const framePath = path.join(framesDir, `frame_${String(i).padStart(4, '0')}.png`);
         await capturePng(cdp, framePath);
-        if ((i + 1) % 110 === 0 || i + 1 === totalFrames) {
+        if ((i + 1) % 125 === 0 || i + 1 === totalFrames) {
           console.log(`  Captured ${i + 1}/${totalFrames} frames`);
         }
       }
