@@ -662,10 +662,11 @@ async fn download_sequential_resumable<F: FnMut(DownloadProgress) + Send>(
         .with_context(|| format!("Failed to create {}", part_path.display()))?;
 
     let mut file_bytes = 0u64;
+    let mut expected_len = spec.size_bytes;
 
     for attempt in 0..=MAX_RETRIES {
         check_cancelled(cancel)?;
-        if file_bytes == spec.size_bytes && spec.size_bytes > 0 {
+        if expected_len > 0 && file_bytes >= expected_len {
             break;
         }
 
@@ -696,7 +697,15 @@ async fn download_sequential_resumable<F: FnMut(DownloadProgress) + Send>(
 
         if file_bytes > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
             file.seek(SeekFrom::Start(file_bytes)).await?;
+        } else if file_bytes > 0 && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            // Already at EOF on upstream; let downstream size + SHA-256 verification validate it.
+            break;
         } else if status == reqwest::StatusCode::OK {
+            if let Some(cl) = response.content_length() {
+                if cl > 0 {
+                    expected_len = cl;
+                }
+            }
             if file_bytes > 0 {
                 file.set_len(0).await?;
                 file.seek(SeekFrom::Start(0)).await?;
@@ -743,7 +752,7 @@ async fn download_sequential_resumable<F: FnMut(DownloadProgress) + Send>(
             continue;
         }
 
-        if file_bytes < spec.size_bytes && attempt < MAX_RETRIES {
+        if expected_len > 0 && file_bytes < expected_len && attempt < MAX_RETRIES {
             sleep_with_cancel(retry_backoff(attempt), cancel).await?;
             continue;
         }
@@ -1048,5 +1057,91 @@ mod tests {
             fs::read_to_string(dest.join("vocab.txt")).unwrap(),
             "vocab 0\n"
         );
+    }
+
+    fn spawn_mock_http_server(
+        responses: Vec<&'static str>,
+    ) -> (String, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_thread = Arc::clone(&hits);
+
+        let handle = std::thread::spawn(move || {
+            for raw_response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                hits_thread.fetch_add(1, Ordering::SeqCst);
+                let mut req_buf = [0u8; 2048];
+                let _ = stream.read(&mut req_buf);
+                let _ = stream.write_all(raw_response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        (format!("http://{addr}/model.bin"), hits, handle)
+    }
+
+    #[tokio::test]
+    async fn sequential_download_stops_cleanly_on_shorter_http_200() {
+        let (url, hits, handle) = spawn_mock_http_server(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        ]);
+        let leaked_url: &'static str = Box::leak(url.into_boxed_str());
+        let spec = ModelFileSpec {
+            url: leaked_url,
+            relative_path: "model.bin",
+            size_bytes: 100,
+            sha256: "0000",
+            is_tar_gz: false,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let part_path = tmp.path().join("model.bin.part");
+        let client = reqwest::Client::new();
+        let downloaded = AtomicU64::new(0);
+        let progress = ProgressSink::new("test", 100, |_| {});
+        let cancel = AtomicBool::new(false);
+
+        download_sequential_resumable(&client, &spec, &part_path, &downloaded, &progress, &cancel)
+            .await
+            .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read(&part_path).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn sequential_download_breaks_cleanly_on_http_416_resume() {
+        let (url, hits, handle) = spawn_mock_http_server(vec![
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let leaked_url: &'static str = Box::leak(url.into_boxed_str());
+        let spec = ModelFileSpec {
+            url: leaked_url,
+            relative_path: "model.bin",
+            size_bytes: 100,
+            sha256: "0000",
+            is_tar_gz: false,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let part_path = tmp.path().join("model.bin.part");
+        let client = reqwest::Client::new();
+        let downloaded = AtomicU64::new(0);
+        let progress = ProgressSink::new("test", 100, |_| {});
+        let cancel = AtomicBool::new(false);
+
+        download_sequential_resumable(&client, &spec, &part_path, &downloaded, &progress, &cancel)
+            .await
+            .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read(&part_path).unwrap(), b"hello");
     }
 }

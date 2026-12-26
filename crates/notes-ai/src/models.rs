@@ -66,35 +66,11 @@ impl ModelCatalogEntry {
 
 pub const CATALOG: &[ModelCatalogEntry] = &[
     ModelCatalogEntry {
-        id: MODEL_ID_GIGAAM_V3,
-        name: "GigaAM v3 (RU)",
-        description: "Быстрая офлайн-модель для русского языка с пунктуацией (GigaAM v3 e2e INT8)",
-        languages: "ru",
-        recommended: true,
-        required_files: &["model.int8.onnx", "vocab.txt"],
-        files: &[
-            ModelFileSpec {
-                url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_ctc.int8.onnx",
-                relative_path: "model.int8.onnx",
-                size_bytes: 224_893_347,
-                sha256: "2e3fcb7a7b66030336fd10c2fcfb033bd1dc7e1bf238fe5cfd83b1d0cfc9d28e",
-                is_tar_gz: false,
-            },
-            ModelFileSpec {
-                url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_ctc_vocab.txt",
-                relative_path: "vocab.txt",
-                size_bytes: 2_007,
-                sha256: "142de7570b3de5b3035ce111a89c228e80e6085273731d944093ddf24fa539cd",
-                is_tar_gz: false,
-            },
-        ],
-    },
-    ModelCatalogEntry {
         id: MODEL_ID_PARAKEET_V3,
         name: "Parakeet v3 (EN / 25 EU)",
         description: "Английский и 24 европейских языка (NVIDIA Parakeet TDT 0.6B v3 INT8)",
         languages: "en, de, fr, es, ru, ...",
-        recommended: false,
+        recommended: true,
         required_files: &[
             "encoder-model.int8.onnx",
             "decoder_joint-model.int8.onnx",
@@ -103,31 +79,55 @@ pub const CATALOG: &[ModelCatalogEntry] = &[
         ],
         files: &[
             ModelFileSpec {
-                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/encoder-model.int8.onnx",
+                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/encoder-model.int8.onnx",
                 relative_path: "encoder-model.int8.onnx",
                 size_bytes: 636_386_400,
-                sha256: "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
+                sha256: "9aae7296cc0207f48dab8f983a8a359ec21cf7bdc224d0e70af1a817681cc441",
                 is_tar_gz: false,
             },
             ModelFileSpec {
-                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/decoder_joint-model.int8.onnx",
+                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/decoder_joint-model.int8.onnx",
                 relative_path: "decoder_joint-model.int8.onnx",
-                size_bytes: 30_045_854,
-                sha256: "f47653b884df8e3ff8fb8153140398c2e3cbc76ef90d1265e2051041e6822c2c",
+                size_bytes: 23_543_873,
+                sha256: "4a4a463225c6fb65618ce2d26b4a38e825a372a170b7dcbc1cd23a3e6d6dc5b0",
                 is_tar_gz: false,
             },
             ModelFileSpec {
-                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/nemo128.onnx",
+                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/nemo128.onnx",
                 relative_path: "nemo128.onnx",
-                size_bytes: 139_764,
-                sha256: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+                size_bytes: 138_778,
+                sha256: "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07",
                 is_tar_gz: false,
             },
             ModelFileSpec {
-                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/main/vocab.txt",
+                url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/vocab.txt",
                 relative_path: "vocab.txt",
                 size_bytes: 93_939,
                 sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+                is_tar_gz: false,
+            },
+        ],
+    },
+    ModelCatalogEntry {
+        id: MODEL_ID_GIGAAM_V3,
+        name: "GigaAM v3 (RU)",
+        description: "Быстрая офлайн-модель для русского языка с пунктуацией (GigaAM v3 e2e INT8)",
+        languages: "RU",
+        recommended: false,
+        required_files: &["model.int8.onnx", "vocab.txt"],
+        files: &[
+            ModelFileSpec {
+                url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2/v3_e2e_ctc.int8.onnx",
+                relative_path: "model.int8.onnx",
+                size_bytes: 224_893_347,
+                sha256: "2e3fcb7a7b66030336fd10c2fcfb033bd1dc7e1bf238fe5cfd83b1d0cfc9d28e",
+                is_tar_gz: false,
+            },
+            ModelFileSpec {
+                url: "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/7f6d12bba540bd0b3bb1c198ad18d7e5b0f043c2/v3_e2e_ctc_vocab.txt",
+                relative_path: "vocab.txt",
+                size_bytes: 2_007,
+                sha256: "142de7570b3de5b3035ce111a89c228e80e6085273731d944093ddf24fa539cd",
                 is_tar_gz: false,
             },
         ],
@@ -315,11 +315,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let models = list_models(tmp.path(), &HashSet::new());
         assert_eq!(models.len(), 2);
-        assert_eq!(models[0].id, "gigaam-v3");
+        assert_eq!(models[0].id, "parakeet-v3");
         assert!(models[0].recommended);
         assert!(!models[0].installed);
         assert!(!models[0].active);
-        assert_eq!(models[1].id, "parakeet-v3");
+        assert_eq!(models[1].id, "gigaam-v3");
         assert!(!models[1].recommended);
     }
 
@@ -369,14 +369,16 @@ mod tests {
         dl.insert(MODEL_ID_PARAKEET_V3.to_string());
 
         let models = list_models(tmp.path(), &dl);
-        assert!(models[0].installed);
-        assert!(models[0].active);
-        assert!(models[0].disk_bytes > 0);
-        assert!(!models[0].downloading);
+        let parakeet = models.iter().find(|m| m.id == MODEL_ID_PARAKEET_V3).unwrap();
+        assert!(!parakeet.installed);
+        assert!(!parakeet.active);
+        assert_eq!(parakeet.disk_bytes, 0);
+        assert!(parakeet.downloading);
 
-        assert!(!models[1].installed);
-        assert!(!models[1].active);
-        assert_eq!(models[1].disk_bytes, 0);
-        assert!(models[1].downloading);
+        let gigaam = models.iter().find(|m| m.id == MODEL_ID_GIGAAM_V3).unwrap();
+        assert!(gigaam.installed);
+        assert!(gigaam.active);
+        assert!(gigaam.disk_bytes > 0);
+        assert!(!gigaam.downloading);
     }
 }

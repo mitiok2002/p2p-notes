@@ -1790,7 +1790,7 @@
 />
 
 <ConfirmDialog />
-<VoiceModelDialog />
+<VoiceModelDialog {narrow} />
 
 <svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} onpointerdown={onActivity} />
 
