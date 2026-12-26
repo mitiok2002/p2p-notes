@@ -1,0 +1,8 @@
+<resources>
+    <string name="qs_new_note">Новая заметка</string>
+    <string name="qs_voice_note">Голосовая заметка</string>
+    <string name="shortcut_new_note_short">Новая заметка</string>
+    <string name="shortcut_new_note_long">Создать новую заметку</string>
+    <string name="shortcut_voice_note_short">Голосом</string>
+    <string name="shortcut_voice_note_long">Записать голосовую заметку</string>
+</resources>

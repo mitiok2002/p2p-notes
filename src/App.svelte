@@ -58,7 +58,7 @@
   let selected = $state<string | null>(null);
   let error = $state<string | null>(null);
   let errorTimer: ReturnType<typeof setTimeout> | undefined;
-  let didAutoSelect = false;
+  let refreshNotesSeq = 0;
   // mobile navigation: list vs editor, slide-over folders drawer, and back stack
   let pane = $state<"list" | "editor">("list");
   let drawerOpen = $state(false);
@@ -304,19 +304,29 @@
   }
 
   async function refreshNotes() {
+    const seq = ++refreshNotesSeq;
+    const targetView = view;
     try {
-      const folder = view.kind === "folder" ? view.id : null;
+      const folder = targetView.kind === "folder" ? targetView.id : null;
       const q = query.trim() || null;
-      if (view.kind === "vault") {
-        notes = vault?.unlocked ? await api.vaultList(q, vaultTrash) : [];
-      } else if (view.kind === "devices" || view.kind === "tasks") {
+      if (targetView.kind === "vault") {
+        const list = vault?.unlocked ? await api.vaultList(q, vaultTrash) : [];
+        if (seq !== refreshNotesSeq) return;
+        notes = list;
+      } else if (targetView.kind === "devices" || targetView.kind === "tasks") {
         notes = [];
       } else {
-        notes = await api.listNotes(folder, q, view.kind === "trash", true, activeTag);
-        if (!didAutoSelect) {
-          didAutoSelect = true;
-          if (!narrow && view.kind === "all" && selected === null && notes.length > 0) {
-            selected = notes[0].id;
+        const list = await api.listNotes(folder, q, targetView.kind === "trash", true, activeTag);
+        if (seq !== refreshNotesSeq) return;
+        notes = list;
+        if (!narrow && (targetView.kind === "all" || targetView.kind === "folder") && notes.length > 0) {
+          const curInList = selected !== null && notes.some((n) => n.id === selected);
+          if (!curInList) {
+            const lastMatch =
+              lastOpenedNoteId && notes.some((n) => n.id === lastOpenedNoteId)
+                ? lastOpenedNoteId
+                : null;
+            selected = lastMatch ?? notes[0].id;
           }
         }
       }
@@ -460,18 +470,18 @@
     if (voiceState.status !== "idle" && voiceState.vault) {
       void cancelRecording();
     }
-    if (manualVaultLock) {
-      manualVaultLock = false;
+    const wasManual = manualVaultLock;
+    manualVaultLock = false;
+    if (wasManual || (view.kind === "vault" && !gateHold)) {
       view = { kind: "all" };
       selected = null;
       vaultSettings = false;
       vaultTrash = false;
+      gateHold = false;
       pane = "list";
-      window.dispatchEvent(new CustomEvent("notes-toast", { detail: t("vault.lockedToast") }));
-    } else if (view.kind === "vault") {
-      selected = null;
-      vaultSettings = false;
-      if (narrow) pane = "list";
+      if (wasManual) {
+        window.dispatchEvent(new CustomEvent("notes-toast", { detail: t("vault.lockedToast") }));
+      }
     }
     refreshVault();
   }
@@ -485,6 +495,70 @@
     if (view.kind === "vault" && vault?.unlocked && Date.now() - lastTouch > 20_000) {
       lastTouch = Date.now();
       api.vaultTouch();
+    }
+  }
+
+  async function waitForCoreReady() {
+    for (let i = 0; i < 12; i++) {
+      try {
+        await api.info();
+        return;
+      } catch (e) {
+        if (!errorText(e).includes("state not managed")) return;
+        if (i < 11) await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+  }
+
+  async function runQuickAction(action: string) {
+    if (action !== "new_note" && action !== "voice_note") return;
+    settingsOpen = false;
+    settingsSubView = "main";
+    closeDrawer();
+    folderSheetOpen = false;
+    vaultSettings = false;
+    vaultTrash = false;
+    closeVoiceModelDialog();
+    if (confirmState.current) settleConfirm(false);
+    if (
+      view.kind === "vault" ||
+      view.kind === "trash" ||
+      view.kind === "devices" ||
+      view.kind === "tasks"
+    ) {
+      view = { kind: "all" };
+      activeTag = null;
+      query = "";
+      selected = null;
+    }
+    await waitForCoreReady();
+    if (action === "new_note") {
+      if (voiceState.status === "recording") await cancelRecording();
+      await newNote();
+    } else if (action === "voice_note") {
+      if (voiceState.status !== "idle") return;
+      if (narrow && pane === "editor") {
+        if (selected) leaveNote(selected);
+        selected = null;
+        pane = "list";
+      }
+      void startRecording(
+        "list",
+        false,
+        async (res) => {
+          await createVoiceNote(res, false);
+        },
+        { from: "dialog" },
+      );
+    }
+  }
+
+  function drainPendingQuickAction() {
+    const action = (
+      window as unknown as { NotesNative?: { consumePendingAction?: () => string } }
+    ).NotesNative?.consumePendingAction?.();
+    if (action === "new_note" || action === "voice_note") {
+      void runQuickAction(action);
     }
   }
 
@@ -545,6 +619,8 @@
       showError(detail);
     };
     window.addEventListener("notes-error", onErrorEvent);
+    window.addEventListener("notes-quick-action", drainPendingQuickAction);
+    drainPendingQuickAction();
 
     if (!narrow && prefs.voiceHotkeyGlobal) {
       void api.setGlobalVoiceHotkey(true, prefs.voiceHotkey).catch((e) => {
@@ -668,13 +744,16 @@
       document.removeEventListener("visibilitychange", onNetVisibility);
       window.removeEventListener("notes-toast", onToast);
       window.removeEventListener("notes-error", onErrorEvent);
+      window.removeEventListener("notes-quick-action", drainPendingQuickAction);
       un.then((f) => f());
     };
   });
 
   function selectView(v: View) {
     const prev = selected;
-    if (prev && view.kind !== v.kind) leaveNote(prev, view.kind === "vault");
+    const wasVault = view.kind === "vault";
+    const wasTrash = view.kind === "trash";
+    if (prev && view.kind !== v.kind) leaveNote(prev, wasVault);
     editorReturnView = null;
     view = v;
     query = "";
@@ -683,7 +762,14 @@
     if (v.kind === "tasks" || v.kind === "devices" || v.kind === "vault" || v.kind === "trash") {
       activeTag = null;
     }
-    if (v.kind === "devices" || (v.kind === "vault" && !vault?.unlocked) || v.kind === "tasks") {
+    if (
+      v.kind === "devices" ||
+      v.kind === "tasks" ||
+      v.kind === "vault" ||
+      v.kind === "trash" ||
+      wasVault ||
+      wasTrash
+    ) {
       selected = null;
     }
     pane = "list";
@@ -701,7 +787,7 @@
 
   function openNote(id: string) {
     if (view.kind === "vault") lastOpenedVaultNoteId = id;
-    else lastOpenedNoteId = id;
+    else if (view.kind !== "trash") lastOpenedNoteId = id;
     selected = id;
     pane = "editor";
   }

@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">"Notes P2P"</string>
     <string name="main_activity_title">"Notes P2P"</string>
+    <string name="qs_new_note">New note</string>
+    <string name="qs_voice_note">Voice note</string>
+    <string name="shortcut_new_note_short">New note</string>
+    <string name="shortcut_new_note_long">Create a new note</string>
+    <string name="shortcut_voice_note_short">Voice note</string>
+    <string name="shortcut_voice_note_long">Start voice note</string>
 </resources>
