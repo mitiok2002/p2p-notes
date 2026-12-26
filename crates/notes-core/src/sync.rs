@@ -274,6 +274,10 @@ impl SyncHandle {
             bail!("код недействителен или устарел — создайте новый");
         }
         self.inner.core.apply_update(GROUP, &resp.group, Origin::Peer(host))?;
+        if !self.inner.core.trusted_peers().contains(&host) {
+            self.inner.core.add_device(&host, &resp.host_name)?;
+        }
+        self.inner.core.ensure_self_active()?;
         self.trust_changed();
         Ok(resp.host_name)
     }
@@ -286,6 +290,7 @@ impl SyncHandle {
         if ok {
             let name = if req.name.trim().is_empty() { "Устройство".to_string() } else { req.name };
             self.inner.core.add_device(&remote, &name)?;
+            self.inner.core.ensure_self_active()?;
             info!(peer = %remote.fmt_short(), "paired new device");
         } else {
             warn!(peer = %remote.fmt_short(), "rejected pairing with invalid token");
@@ -294,6 +299,9 @@ impl SyncHandle {
         let resp = PairResp { ok, host_name: self.inner.core.device_name(), group };
         write_frame(&mut send, &postcard::to_allocvec(&resp)?).await?;
         let _ = send.finish();
+        if ok {
+            self.trust_changed();
+        }
         let _ = tokio::time::timeout(Duration::from_secs(5), conn.closed()).await;
         Ok(())
     }
@@ -328,17 +336,10 @@ impl SyncHandle {
         mut recv: RecvStream,
     ) -> Result<()> {
         let conn_id = self.inner.next_conn.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        let mut handshake_ok = false;
         let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<Msg>();
         let (blob_tx, mut blob_rx) = mpsc::channel::<Msg>(4);
-        self.inner
-            .peers
-            .lock()
-            .unwrap()
-            .entry(peer)
-            .or_default()
-            .push(Peer { conn_id, conn: conn.clone(), ctl: ctl_tx.clone() });
-        info!(peer = %peer.fmt_short(), conn_id, "peer connected");
-        self.inner.core.devices_changed();
 
         let writer = tokio::spawn(async move {
             loop {
@@ -370,11 +371,29 @@ impl SyncHandle {
 
         let result: Result<()> = async {
             loop {
-                let frame = read_frame(&mut recv).await?;
+                let frame = if handshake_ok {
+                    read_frame(&mut recv).await?
+                } else {
+                    tokio::time::timeout(Duration::from_secs(15), read_frame(&mut recv))
+                        .await
+                        .map_err(|_| anyhow!("hello timeout"))??
+                };
                 if !self.inner.core.trusted_peers().contains(&peer) {
                     bail!("device was removed");
                 }
                 let msg: Msg = postcard::from_bytes(&frame).context("decode frame")?;
+                if !handshake_ok {
+                    handshake_ok = true;
+                    self.inner
+                        .peers
+                        .lock()
+                        .unwrap()
+                        .entry(peer)
+                        .or_default()
+                        .push(Peer { conn_id, conn: conn.clone(), ctl: ctl_tx.clone() });
+                    info!(peer = %peer.fmt_short(), conn_id, "peer connected");
+                    self.inner.core.devices_changed();
+                }
                 if let Err(e) = self.handle_msg(peer, msg, &ctl_tx, &blob_tx).await {
                     warn!(peer = %peer.fmt_short(), "message failed: {e:#}");
                 }
@@ -384,19 +403,25 @@ impl SyncHandle {
 
         writer.abort();
         conn.close(0u32.into(), b"bye");
-        {
-            let mut peers = self.inner.peers.lock().unwrap();
-            if let Some(list) = peers.get_mut(&peer) {
-                list.retain(|p| p.conn_id != conn_id);
-                if list.is_empty() {
-                    peers.remove(&peer);
+        if handshake_ok {
+            {
+                let mut peers = self.inner.peers.lock().unwrap();
+                if let Some(list) = peers.get_mut(&peer) {
+                    list.retain(|p| p.conn_id != conn_id);
+                    if list.is_empty() {
+                        peers.remove(&peer);
+                    }
                 }
             }
+            self.inner.inflight.lock().unwrap().retain(|_, f| f.peer != peer);
+            info!(peer = %peer.fmt_short(), conn_id, "peer disconnected: {:?}", result.as_ref().err());
+            self.inner.core.devices_changed();
+            if started.elapsed() >= Duration::from_secs(5) {
+                self.inner.wake.notify_one();
+            }
+        } else {
+            debug!(peer = %peer.fmt_short(), conn_id, "peer dropped before hello: {:?}", result.as_ref().err());
         }
-        self.inner.inflight.lock().unwrap().retain(|_, f| f.peer != peer);
-        info!(peer = %peer.fmt_short(), conn_id, "peer disconnected: {:?}", result.as_ref().err());
-        self.inner.core.devices_changed();
-        self.inner.wake.notify_one();
         Ok(())
     }
 

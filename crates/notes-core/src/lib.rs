@@ -1026,6 +1026,15 @@ impl Core {
         })
     }
 
+    pub(crate) fn ensure_self_active(&self) -> Result<()> {
+        let me = self.device_id();
+        if !self.devices()?.iter().any(|d| d.is_self) {
+            let name = self.device_name();
+            self.add_device(&me, &name)?;
+        }
+        Ok(())
+    }
+
     pub fn rename_device(&self, name: &str) -> Result<()> {
         let me = self.device_id().to_string();
         self.edit(GROUP, |doc| {
