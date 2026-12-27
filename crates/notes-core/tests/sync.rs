@@ -187,3 +187,78 @@ async fn data_survives_restart() {
     let text = format!("{:?}", doc.get_deep_value());
     assert!(text.contains("строка 249"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_and_repair_same_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let mac = device(dir.path(), "Mac").await;
+    let phone = device(dir.path(), "Phone").await;
+
+    mac.add_peer_addr(phone.sync_addr().unwrap());
+    phone.add_peer_addr(mac.sync_addr().unwrap());
+
+    let n0 = mac.create_note("").unwrap();
+    let d0 = LoroDoc::new();
+    write_paragraphs(&d0, &["initialnote"]);
+    mac.push_note_update(&n0, &d0.export(ExportMode::Snapshot).unwrap()).unwrap();
+
+    let code = mac.invite_code().unwrap();
+    phone.join(&code).await.unwrap();
+    wait_for("initial sync", || {
+        phone.list_notes(None, Some("initialnote"), false, None, None).unwrap().len() == 1
+    })
+    .await;
+
+    // Scenario 1: joiner removes host, then joiner scans host's QR
+    phone.remove_device(&mac.device_id().to_string()).unwrap();
+    wait_for("phone removed mac", || phone.devices().unwrap().len() == 1).await;
+
+    let code1 = mac.invite_code().unwrap();
+    phone.join(&code1).await.unwrap();
+    wait_for("both paired and online after scenario 1", || {
+        let mac_devs = mac.devices().unwrap();
+        let phone_devs = phone.devices().unwrap();
+        mac_devs.len() == 2
+            && phone_devs.len() == 2
+            && mac_devs.iter().any(|d| !d.is_self && d.online)
+            && phone_devs.iter().any(|d| !d.is_self && d.online)
+    })
+    .await;
+
+    let n1 = phone.create_note("").unwrap();
+    let d1 = LoroDoc::new();
+    write_paragraphs(&d1, &["afterrepair1"]);
+    phone.push_note_update(&n1, &d1.export(ExportMode::Snapshot).unwrap()).unwrap();
+    wait_for("note synced after scenario 1", || {
+        mac.list_notes(None, Some("afterrepair1"), false, None, None).unwrap().len() == 1
+    })
+    .await;
+
+    // Scenario 2: host removes joiner, then joiner scans host's QR
+    mac.remove_device(&phone.device_id().to_string()).unwrap();
+    wait_for("mac removed phone", || mac.devices().unwrap().len() == 1).await;
+
+    let code2 = mac.invite_code().unwrap();
+    phone.join(&code2).await.unwrap();
+    wait_for("both paired and online after scenario 2", || {
+        let mac_devs = mac.devices().unwrap();
+        let phone_devs = phone.devices().unwrap();
+        mac_devs.len() == 2
+            && phone_devs.len() == 2
+            && mac_devs.iter().any(|d| !d.is_self && d.online)
+            && phone_devs.iter().any(|d| !d.is_self && d.online)
+    })
+    .await;
+
+    let n2 = mac.create_note("").unwrap();
+    let d2 = LoroDoc::new();
+    write_paragraphs(&d2, &["afterrepair2"]);
+    mac.push_note_update(&n2, &d2.export(ExportMode::Snapshot).unwrap()).unwrap();
+    wait_for("note synced after scenario 2", || {
+        phone.list_notes(None, Some("afterrepair2"), false, None, None).unwrap().len() == 1
+    })
+    .await;
+
+    mac.shutdown().await;
+    phone.shutdown().await;
+}

@@ -26,7 +26,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 const PARALLEL_THRESHOLD: u64 = 16 * 1024 * 1024;
 const CHUNK_SIZE: u64 = 4 * 1024 * 1024;
 const PARALLEL_WORKERS: usize = 4;
-const MAX_RETRIES: usize = 5;
+const MAX_RETRIES: usize = 6;
 const PROBE_MAX_ATTEMPTS: usize = 3;
 const PROGRESS_THROTTLE_BYTES: u64 = 128 * 1024;
 const PROGRESS_THROTTLE_INTERVAL: Duration = Duration::from_millis(120);
@@ -182,13 +182,15 @@ pub fn build_webpki_rustls_config() -> Result<rustls::ClientConfig> {
         .context("Failed to configure default TLS protocol versions")?
         .with_root_certificates(root_store)
         .with_no_client_auth();
-    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(cfg)
 }
 
 fn build_http_client() -> Result<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .user_agent("notes-p2p/0.2")
+        .http1_only()
+        .pool_idle_timeout(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(30));
 
@@ -426,12 +428,15 @@ async fn download_chunk_with_retries<F: FnMut(DownloadProgress) + Send>(
 
     for attempt in 0..=MAX_RETRIES {
         check_cancelled(cancel)?;
-        let req = if force_origin {
+        let mut req = if force_origin {
             client.get(spec_url)
         } else {
             let url = resolved_url.read().await.clone();
             client.get(url)
         };
+        if attempt > 0 {
+            req = req.header(reqwest::header::CONNECTION, "close");
+        }
 
         let response = match req.header(reqwest::header::RANGE, &range_header).send().await {
             Ok(r) => r,
@@ -441,6 +446,7 @@ async fn download_chunk_with_retries<F: FnMut(DownloadProgress) + Send>(
                         format!("Chunk {start}-{end} request failed for {spec_url}")
                     });
                 }
+                force_origin = true;
                 sleep_with_cancel(retry_backoff(attempt), cancel).await?;
                 continue;
             }
@@ -463,6 +469,7 @@ async fn download_chunk_with_retries<F: FnMut(DownloadProgress) + Send>(
             if attempt == MAX_RETRIES {
                 bail!("HTTP {status} downloading chunk {start}-{end} of {spec_url}");
             }
+            force_origin = true;
             sleep_with_cancel(retry_backoff(attempt), cancel).await?;
             continue;
         }
@@ -477,7 +484,6 @@ async fn download_chunk_with_retries<F: FnMut(DownloadProgress) + Send>(
         if force_origin || *resolved_url.read().await != final_url {
             *resolved_url.write().await = final_url;
         }
-        force_origin = false;
 
         let mut stream = response.bytes_stream();
         let mut buf = Vec::with_capacity(expected_len);
@@ -533,6 +539,7 @@ async fn download_chunk_with_retries<F: FnMut(DownloadProgress) + Send>(
                 attempt + 1,
                 MAX_RETRIES
             );
+            force_origin = true;
             sleep_with_cancel(retry_backoff(attempt), cancel).await?;
             continue;
         }
@@ -662,14 +669,18 @@ async fn download_sequential_resumable<F: FnMut(DownloadProgress) + Send>(
         .with_context(|| format!("Failed to create {}", part_path.display()))?;
 
     let mut file_bytes = 0u64;
+    let mut expected_len = spec.size_bytes;
 
     for attempt in 0..=MAX_RETRIES {
         check_cancelled(cancel)?;
-        if file_bytes == spec.size_bytes && spec.size_bytes > 0 {
+        if expected_len > 0 && file_bytes >= expected_len {
             break;
         }
 
         let mut req = client.get(spec.url);
+        if attempt > 0 {
+            req = req.header(reqwest::header::CONNECTION, "close");
+        }
         if file_bytes > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={file_bytes}-"));
         }
@@ -696,7 +707,15 @@ async fn download_sequential_resumable<F: FnMut(DownloadProgress) + Send>(
 
         if file_bytes > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
             file.seek(SeekFrom::Start(file_bytes)).await?;
+        } else if file_bytes > 0 && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            // Already at EOF on upstream; let downstream size + SHA-256 verification validate it.
+            break;
         } else if status == reqwest::StatusCode::OK {
+            if let Some(cl) = response.content_length() {
+                if cl > 0 {
+                    expected_len = cl;
+                }
+            }
             if file_bytes > 0 {
                 file.set_len(0).await?;
                 file.seek(SeekFrom::Start(0)).await?;
@@ -743,7 +762,7 @@ async fn download_sequential_resumable<F: FnMut(DownloadProgress) + Send>(
             continue;
         }
 
-        if file_bytes < spec.size_bytes && attempt < MAX_RETRIES {
+        if expected_len > 0 && file_bytes < expected_len && attempt < MAX_RETRIES {
             sleep_with_cancel(retry_backoff(attempt), cancel).await?;
             continue;
         }
@@ -806,7 +825,7 @@ pub async fn download_model<F: FnMut(DownloadProgress) + Send>(
                 0,
                 None,
                 "error",
-                Some(err.to_string()),
+                Some(format!("{err:#}")),
             );
             return Err(err);
         }
@@ -820,7 +839,7 @@ pub async fn download_model<F: FnMut(DownloadProgress) + Send>(
             0,
             Some(total_bytes),
             "error",
-            Some(err.to_string()),
+            Some(format!("{err:#}")),
         );
         return Err(err.into());
     }
@@ -850,7 +869,7 @@ pub async fn download_model<F: FnMut(DownloadProgress) + Send>(
         }
         Err(err) => {
             let _ = fs::remove_dir_all(&staging_dir);
-            progress.emit_phase(0, "error", Some(err.to_string()));
+            progress.emit_phase(0, "error", Some(format!("{err:#}")));
             Err(err)
         }
     }
@@ -1048,5 +1067,144 @@ mod tests {
             fs::read_to_string(dest.join("vocab.txt")).unwrap(),
             "vocab 0\n"
         );
+    }
+
+    fn spawn_mock_http_server(
+        responses: Vec<&'static str>,
+    ) -> (String, Arc<AtomicUsize>, std::thread::JoinHandle<()>) {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_thread = Arc::clone(&hits);
+
+        let handle = std::thread::spawn(move || {
+            for raw_response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                hits_thread.fetch_add(1, Ordering::SeqCst);
+                let mut req_buf = [0u8; 2048];
+                let _ = stream.read(&mut req_buf);
+                let _ = stream.write_all(raw_response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        (format!("http://{addr}/model.bin"), hits, handle)
+    }
+
+    #[tokio::test]
+    async fn sequential_download_stops_cleanly_on_shorter_http_200() {
+        let (url, hits, handle) = spawn_mock_http_server(vec![
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        ]);
+        let leaked_url: &'static str = Box::leak(url.into_boxed_str());
+        let spec = ModelFileSpec {
+            url: leaked_url,
+            relative_path: "model.bin",
+            size_bytes: 100,
+            sha256: "0000",
+            is_tar_gz: false,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let part_path = tmp.path().join("model.bin.part");
+        let client = reqwest::Client::new();
+        let downloaded = AtomicU64::new(0);
+        let progress = ProgressSink::new("test", 100, |_| {});
+        let cancel = AtomicBool::new(false);
+
+        download_sequential_resumable(&client, &spec, &part_path, &downloaded, &progress, &cancel)
+            .await
+            .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(fs::read(&part_path).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn sequential_download_breaks_cleanly_on_http_416_resume() {
+        let (url, hits, handle) = spawn_mock_http_server(vec![
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let leaked_url: &'static str = Box::leak(url.into_boxed_str());
+        let spec = ModelFileSpec {
+            url: leaked_url,
+            relative_path: "model.bin",
+            size_bytes: 100,
+            sha256: "0000",
+            is_tar_gz: false,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let part_path = tmp.path().join("model.bin.part");
+        let client = reqwest::Client::new();
+        let downloaded = AtomicU64::new(0);
+        let progress = ProgressSink::new("test", 100, |_| {});
+        let cancel = AtomicBool::new(false);
+
+        download_sequential_resumable(&client, &spec, &part_path, &downloaded, &progress, &cancel)
+            .await
+            .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(fs::read(&part_path).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn chunk_retry_falls_back_to_origin_on_transport_error() {
+        // Bind and immediately drop a listener to guarantee a closed local port.
+        let dead_port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let dead_url: reqwest::Url = format!("http://127.0.0.1:{dead_port}/dead.bin")
+            .parse()
+            .unwrap();
+
+        let (origin_url, hits, handle) = spawn_mock_http_server(vec![
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-4/5\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        ]);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let part_path = tmp.path().join("chunk.bin");
+        let file = Arc::new(
+            fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&part_path)
+                .unwrap(),
+        );
+        file.set_len(5).unwrap();
+
+        let client = reqwest::Client::builder().http1_only().build().unwrap();
+        let resolved = RwLock::new(dead_url);
+        let downloaded = AtomicU64::new(0);
+        let progress = ProgressSink::new("test", 5, |_| {});
+        let cancel = AtomicBool::new(false);
+
+        download_chunk_with_retries(
+            &client,
+            &origin_url,
+            &resolved,
+            0,
+            4,
+            &file,
+            &downloaded,
+            &progress,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(resolved.read().await.as_str(), origin_url.as_str());
+        assert_eq!(fs::read(&part_path).unwrap(), b"hello");
     }
 }

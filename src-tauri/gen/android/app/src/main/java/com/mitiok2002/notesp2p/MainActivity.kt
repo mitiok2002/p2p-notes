@@ -1,6 +1,7 @@
 package com.mitiok2002.notesp2p
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.net.wifi.WifiManager
 import android.os.Bundle
@@ -14,11 +15,17 @@ import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.round
 
 class MainActivity : TauriActivity() {
+  companion object {
+    const val ACTION_NEW_NOTE = "com.mitiok2002.notesp2p.ACTION_NEW_NOTE"
+    const val ACTION_VOICE_NOTE = "com.mitiok2002.notesp2p.ACTION_VOICE_NOTE"
+  }
+
   // System Back walks the webview history (opening a note pushes an entry), and closes the app
   // only when there is nothing to go back to.
   override val handleBackNavigation: Boolean = true
 
   private var activeWebView: WebView? = null
+  @Volatile private var pendingQuickAction: String? = null
   private var lastTopDp: Int = 0
   private var lastBottomDp: Int = 0
   private var lastImeDp: Int = 0
@@ -36,6 +43,33 @@ class MainActivity : TauriActivity() {
     applySystemBarAppearance(initialLight)
     if (BuildConfig.DEBUG) {
       WebView.setWebContentsDebuggingEnabled(true)
+    }
+    if (savedInstanceState == null) {
+      handleQuickActionIntent(intent)
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleQuickActionIntent(intent)
+  }
+
+  private fun handleQuickActionIntent(intent: Intent?) {
+    val mapped = when (intent?.action) {
+      ACTION_NEW_NOTE -> "new_note"
+      ACTION_VOICE_NOTE -> "voice_note"
+      else -> return
+    }
+    pendingQuickAction = mapped
+    intent.action = null
+    activeWebView?.let { webView ->
+      webView.post {
+        webView.evaluateJavascript(
+          "window.dispatchEvent(new CustomEvent('notes-quick-action'));",
+          null
+        )
+      }
     }
   }
 
@@ -129,6 +163,13 @@ class MainActivity : TauriActivity() {
       runOnUiThread {
         applySystemBarAppearance(light)
       }
+    }
+
+    @JavascriptInterface
+    fun consumePendingAction(): String {
+      val action = pendingQuickAction ?: return ""
+      pendingQuickAction = null
+      return action
     }
   }
 

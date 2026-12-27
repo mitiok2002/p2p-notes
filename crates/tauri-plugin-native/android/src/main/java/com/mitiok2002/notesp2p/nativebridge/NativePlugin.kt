@@ -407,21 +407,27 @@ class NativePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun scanQr(invoke: Invoke) {
         activity.runOnUiThread {
-            val options = GmsBarcodeScannerOptions.Builder()
-                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                .enableAutoZoom()
-                .build()
-            GmsBarcodeScanning.getClient(activity, options).startScan()
-                .addOnSuccessListener { barcode ->
-                    val raw = barcode.rawValue?.trim().orEmpty()
-                    invoke.resolve(JSObject().put("cancelled", raw.isEmpty()).put("text", raw))
-                }
-                .addOnCanceledListener {
-                    invoke.resolve(JSObject().put("cancelled", true))
-                }
-                .addOnFailureListener { e ->
-                    invoke.reject("QR: ${e.message ?: e.javaClass.simpleName}")
-                }
+            try {
+                val options = GmsBarcodeScannerOptions.Builder()
+                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                    .enableAutoZoom()
+                    .build()
+                GmsBarcodeScanning.getClient(activity, options).startScan()
+                    .addOnSuccessListener { barcode ->
+                        val raw = barcode.rawValue?.trim().orEmpty()
+                        invoke.resolve(JSObject().put("cancelled", raw.isEmpty()).put("text", raw))
+                    }
+                    .addOnCanceledListener {
+                        invoke.resolve(JSObject().put("cancelled", true))
+                    }
+                    .addOnFailureListener { e ->
+                        android.util.Log.e("NotesNative", "scanQr failure", e)
+                        invoke.reject("QR: ${e.message ?: e.javaClass.simpleName}")
+                    }
+            } catch (t: Throwable) {
+                android.util.Log.e("NotesNative", "scanQr failed", t)
+                invoke.reject("QR: ${t.message ?: t.javaClass.simpleName}")
+            }
         }
     }
 

@@ -1269,13 +1269,12 @@
                 <div class="text-[13.5px] font-semibold leading-snug">{modelTitle(m)}</div>
                 <div class="mt-1 flex flex-wrap gap-1">
                   {#if m.recommended}
-                    <span class="model-badge rec">{t("voice.badge.recommendedRu")}</span>
-                  {:else}
-                    <span class="model-badge">{m.languages}</span>
+                    <span class="model-badge rec">{t("voice.recBadge")}</span>
                   {/if}
+                  <span class="model-badge">{m.languages}</span>
                   <span class="model-badge">{t("voice.badge.punctuation")}</span>
                   <span class="model-badge">
-                    {m.recommended ? t("voice.badge.fast") : t("voice.badge.highAccuracy")}
+                    {m.id === "gigaam-v3" ? t("voice.badge.fast") : t("voice.badge.highAccuracy")}
                   </span>
                   <span class="model-badge tabular-nums">
                     {m.disk_bytes > m.size_bytes
