@@ -2,6 +2,24 @@
 
 All notable changes to **Notes P2P** are documented in this file.
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- **Android Quick Settings Tiles & App Shortcuts:** Added **New note** and **Voice note** tiles to Android Quick Settings plus matching long-press launcher shortcuts (cold and hot start supported, with automatic tap-to-stop voice recording).
+
+### Changed
+
+- **Redesigned Device Pairing UX:** Platform-aware Devices screen (primary Scan QR on Android, Show QR on desktop), compact bottom **This device** card with inline rename & collapsible ID, live 15-minute invite countdown, and automatic connection detection.
+- **Parakeet TDT v3 Recommended by Default:** Promoted `Parakeet TDT 0.6B v3 (INT8)` to the default recommended local voice model and converted the mobile model picker into a standard swipe-to-dismiss bottom sheet without a redundant `×` button.
+- **Desktop Note Restore & Vault Auto-Lock Exit:** Returning to All Notes or a folder on desktop automatically reopens the last opened note instead of showing an empty state; both manual and automatic Vault locks now return cleanly to regular notes.
+
+### Fixed
+
+- **Android Release QR Scanner Crash:** Added R8 keep rules for ML Kit `ComponentRegistrar` classes in release APKs.
+- **CRDT Re-Pairing & Connection Flicker:** Fixed re-pairing previously removed devices (clearing CRDT revocation state) and eliminated rapid reconnect status flicker.
+- **Voice Model Downloads (`HTTP 416` & Chunk Failures):** Pinned HuggingFace model URLs to immutable commits with verified sizes/SHA-256, switched parallel chunk workers to independent HTTP/1.1 connections that refresh sockets and redirects on retry, hardened resumable sequential downloads, and fixed model selection snapping back in the voice download dialog.
+
 ## [0.4.9] - 2026-12-24
 
 ### Added
@@ -102,6 +120,7 @@ Initial MVP release of **Notes P2P**, serverless peer-to-peer notes and encrypte
 - **Encrypted Local Database:** SQLCipher database encryption backed by macOS Keychain (`com.mitiok2002.notesp2p` for Team-ID signed builds, `0600` `db-key.bin` fallback for ad-hoc local builds) and Android Keystore.
 - **Desktop, Android & Headless CLI:** Tauri v2 + Svelte 5 + TipTap app for macOS and Android, native Android plugin (`crates/tauri-plugin-native`), browser mock mode (`npx vite`), and headless TCP CLI (`crates/notes-core/examples/cli.rs`).
 
+[0.5.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.4.9...v0.5.0
 [0.4.9]: https://github.com/mitiok2002/p2p-notes/compare/v0.4.0...v0.4.9
 [0.4.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mitiok2002/p2p-notes/compare/v0.2.1...v0.3.0

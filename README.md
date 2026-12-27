@@ -57,7 +57,7 @@ Prebuilt installers and packages are published on [GitHub Releases](https://gith
 
 - **Live CRDT Notes & Organization (`crates/notes-core`):** Conflict-free note documents backed by **Loro** (`loro-prosemirror`) with real-time keystroke sync, Apple Notes-style date and folder grouping, **nested folders** (`parent_id`) with synced **colors & icons**, inline **`#tags`**, pinned notes, auto-move completed checklist items, and 30-day trash recovery with **Empty Trash**.
 - **Rich Editor, Checklist-Only Mode & Desktop Drag-Out (`src/`):** Svelte 5 + TipTap v3 editor supporting headings, checklists, links, blockquotes, syntax-highlighted code blocks, **Sans / Serif / Mono** typography, **Light / Dark / System** themes, **English / Russian** (`EN` / `RU`) UI, OnePlus-style mobile navigation with collapsing sticky headers, floating bottom tab bar, swipe actions, and swipe-to-dismiss sheets. Includes **Checklist-Only Mode** (`Pencil` / `PencilOff` header toggle to lock editing and prevent the mobile keyboard while checking off items one-handed), **completed list settings** (hide completed items by default + optional prompt to trash a finished list), a frosted **image action pill** (open/download/delete), and **native desktop image drag-out** straight into Telegram, Finder, Mail, or browsers.
-- **Offline Voice Notes, Digits ITN & Global Desktop HUD (`crates/notes-ai`):** 100% on-device speech recognition via ONNX Runtime (**GigaAM v3** and **Parakeet v3**), VAD silence auto-stop, configurable smart voice rules (checklists, quick tasks, append to existing list), **spoken Russian numbers-to-digits conversion (ITN)** (compound numbers, ordinals, decimals — toggleable in Settings → Voice), encrypted audio attachments, and an optional global desktop hotkey with a transparent non-activating floating HUD pill.
+- **Offline Voice Notes, Digits ITN & Global Desktop HUD (`crates/notes-ai`):** 100% on-device speech recognition via ONNX Runtime (**Parakeet v3** recommended by default, plus **GigaAM v3**), VAD silence auto-stop, configurable smart voice rules (checklists, quick tasks, append to existing list), **spoken Russian numbers-to-digits conversion (ITN)** (compound numbers, ordinals, decimals — toggleable in Settings → Voice), encrypted audio attachments, and an optional global desktop hotkey with a transparent non-activating floating HUD pill. Also includes **Android Quick Settings Tiles** (*New note* & *Voice note*) and matching **App Shortcuts** for instant capture from anywhere.
 - **Unified Tasks View:** Combines standalone Quick Tasks (`tasks` document) and dated note checklist items into one view with a localized mini-calendar.
 - **Full-Text & PDF Search:** Local SQLite **FTS5** full-text index covering note text and extracted **PDF text layers** for attached PDFs in regular notes.
 - **Encrypted Attachments:** Attached files are stored in `blobs/` sealed with **XChaCha20-Poly1305** using per-file random keys embedded in the note's attachment node.
@@ -93,11 +93,12 @@ Prebuilt installers and packages are published on [GitHub Releases](https://gith
 1. Download `NotesP2P_x.x.x_android-arm64.apk` and open it on your phone (Android 7.0+ / ARM64, with 16 KB page-size support and edge-to-edge insets).
 2. Confirm installation from unknown sources / Play Protect (**More details → Install anyway** if prompted).
 3. Optionally enable **Background Sync** in **Settings** for continuous P2P updates when the app is minimized.
+4. Add the **New note** and **Voice note** tiles to Android Quick Settings (or long-press the app icon for matching shortcuts) for instant capture.
 
 #### 4. Pairing Devices
 
-1. On the first device, open **Devices → Invite** to generate a one-time `NP1-…` code (and QR code), valid for **15 minutes**.
-2. On the second device, enter the `NP1-…` code — or scan the QR code with the native scanner on Android.
+1. On the first device, open **Devices → Show QR code** (desktop) to generate a one-time `NP1-…` code and QR code, valid for **15 minutes**.
+2. On the second device, tap **Scan QR code** with the native scanner on Android — or enter the `NP1-…` code manually.
 3. Only devices listed in the `group` document can exchange updates and blobs. On the same Wi-Fi, peers discover each other automatically via **mDNS**.
 
 ### Privacy & Security
@@ -192,7 +193,7 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 
 - **Живая CRDT-синхронизация и структура (`crates/notes-core`):** заметки как **Loro** CRDT-документы (`loro-prosemirror`) с синхронизацией посимвольно, группировка по датам и папкам в стиле Apple Notes, **вложенные папки** (`parent_id`) с синхронизируемыми **цветами и иконками**, встроенные **`#теги`**, закреплённые заметки, автоперенос выполненных пунктов вниз и корзина с 30-дневным хранением и кнопкой **«Очистить корзину»**.
 - **Редактор, режим «Только галочки» и перетаскивание фото (`src/`):** Svelte 5 + TipTap v3 — заголовки, чек-листы, ссылки, цитаты, блоки кода с подсветкой, шрифты (**Sans / Serif / Mono**), **Светлая / Тёмная / Системная** темы, полная **RU / EN** локализация, мобильный интерфейс в стиле OnePlus со сворачиваемыми заголовками, плавающей нижней навигацией, свайпами и шторками со свайпом вниз. Включает **режим «Только галочки»** (переключатель `Pencil` / `PencilOff` в шапке отключает ввод и клавиатуру, чтобы отмечать покупки одной рукой), **настройки завершённых списков** (скрывать выполненные по умолчанию и предложение удалить законченный список), компактную **пилюлю действий на фото** (открыть/скачать/удалить) и **нативное перетаскивание изображений** из заметки в Telegram, Finder, Почту и браузеры на macOS/Windows.
-- **Офлайн-диктовка, числа цифрами (ITN) и глобальный HUD (`crates/notes-ai`):** локальное распознавание речи на устройстве через ONNX Runtime (**GigaAM v3** и **Parakeet v3**), автостоп по тишине (VAD), настраиваемые правила (чек-листы, быстрые задачи, дозапись в существующий список), **конвертация продиктованных русских чисел в цифры (ITN)** (составные числа, порядковые, десятичные — настройка в *Настройки → Голос*), шифрованные аудиовложения и опциональный глобальный хоткей на десктопе с прозрачной пилюлей без перехвата фокуса.
+- **Офлайн-диктовка, числа цифрами (ITN) и глобальный HUD (`crates/notes-ai`):** локальное распознавание речи на устройстве через ONNX Runtime (**Parakeet v3** рекомендована по умолчанию, также доступна **GigaAM v3**), автостоп по тишине (VAD), настраиваемые правила (чек-листы, быстрые задачи, дозапись в существующий список), **конвертация продиктованных русских чисел в цифры (ITN)** (составные числа, порядковые, десятичные — настройка в *Настройки → Голос*), шифрованные аудиовложения и опциональный глобальный хоткей на десктопе с прозрачной пилюлей без перехвата фокуса. На Android также доступны **плитки в шторке быстрых настроек** (*Новая заметка* и *Голосовая заметка*) и **ярлыки на иконке приложения**.
 - **Единые задачи:** объединяет «Быстрые задачи» (документ `tasks`) и чек-листы из заметок с датами на одном экране с локализованным мини-календарём.
 - **Полнотекстовый поиск и PDF:** SQLite **FTS5** по всем обычным заметкам, включая извлечение и индексацию **текстового слоя PDF**-вложений.
 - **Зашифрованные вложения:** файлы хранятся в `blobs/` и шифруются **XChaCha20-Poly1305** со случайным ключом на файл (ключ хранится в узле вложения внутри заметки).
@@ -228,11 +229,12 @@ Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
 1. Скачайте `NotesP2P_x.x.x_android-arm64.apk` и откройте файл на телефоне (Android 7.0+ / ARM64, с поддержкой 16 КБ страниц памяти и системных отступов edge-to-edge).
 2. Подтвердите установку при запросе Google Play Защиты (**Подробнее → Всё равно установить**).
 3. При желании включите **Фоновую синхронизацию** в **Настройках**, чтобы обновления приходили даже при свёрнутом приложении.
+4. Добавьте плитки **«Новая заметка»** и **«Голосовая заметка»** в шторку быстрых настроек Android (или используйте ярлыки по долгому нажатию на иконку) для мгновенного ввода.
 
 #### 4. Сопряжение устройств
 
-1. На первом устройстве откройте **Устройства → Пригласить**, чтобы получить одноразовый код `NP1-…` (и QR-код), действующий **15 минут**.
-2. На втором устройстве введите код `NP1-…` или отсканируйте QR-код встроенным сканером на Android.
+1. На первом устройстве откройте **Устройства → Показать QR-код** (на компьютере), чтобы получить одноразовый код `NP1-…` и QR-код, действующий **15 минут**.
+2. На втором устройстве нажмите **Сканировать QR-код** встроенным сканером на Android — или введите код `NP1-…` вручную.
 3. Синхронизация выполняется только с устройствами, добавленными в документ `group`. В одной Wi-Fi сети устройства находят друг друга автоматически по **mDNS**.
 
 ### Приватность и безопасность
